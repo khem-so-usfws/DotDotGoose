@@ -420,7 +420,14 @@ def test_preview_shows_excluded_photo_without_loading_it(
     assert widget.apply_photo_selection(plan_selection(tmp_path, ["a.png"]))
     editor: PhotoSelectionEditor = open_editor(window, qtbot)
     shown: str | None = widget.canvas.current_image_name
+    # The list fills the pane; a collapsed preview skips decoding.
+    assert not editor.preview_open()
     editor.photo_list.setCurrentItem(row(editor, "e.png"))
+    assert editor._preview_image is None
+    # Dragging the divider up shows the highlighted image.
+    editor.splitter.setSizes([200, 120])
+    editor._preview_resized(200, 1)
+    assert editor.preview_open()
     pixmap = editor.preview.pixmap()
     assert pixmap is not None and not pixmap.isNull()
     editor._open_in_pane(row(editor, "e.png"), 0)

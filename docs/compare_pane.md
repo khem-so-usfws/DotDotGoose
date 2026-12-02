@@ -49,8 +49,9 @@ for the row, the controls that do not fit move into **⋯**.
 Panes start with Classes, Summary, and Project on the left and Fields on the
 right. Project keeps its buttons' height at the bottom of the left column, so
 Reset and Export line up with the Working Directory row. Image Selection is open
-by default below Fields in the right column. Drag a pane by its title to dock it on either side, tab it onto another
-pane, or float it, and double-click its title to float or dock it in place.
+by default as a tab behind Summary. Drag a pane by its title to dock it on
+either side, tab it onto another pane, or float it, and double-click its title
+to float or dock it in place.
 
 **Left Panes** and **Right Panes** in the toolbar (also **View > Panes**) hide
 or show the panes docked on that side:

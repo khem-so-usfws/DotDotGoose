@@ -39,7 +39,9 @@ or Dock buttons.
 Panes start in a default layout: Classes, Summary, and Project on the left;
 Fields on the right. The Project pane keeps its buttons' height at the bottom
 of the left column, so Reset and Export line up with the Working Directory row.
-Image Selection is open by default below Fields in the right column.
+Image Selection is open by default as a tab behind Summary; click its tab or
+the image count at the right end of the Working Directory row to bring it
+forward.
 **Left Panes** and **Right Panes** in the toolbar hide or
 show every pane docked on that side. Hiding remembers which panes it hid, and
 showing restores exactly those. Membership follows where a pane is docked when
@@ -120,9 +122,9 @@ Selection** pane, choose **Load…**, and open one of the companion's files:
 
 DDG matches original filenames. Every picker, Prev/Next, and the Summary pane
 show the selected images in filename order. When an open view shows an image
-outside the selection, DDG switches it to a selected image. The status bar
-always shows “N of M images selected”, even before any JSON is loaded; click it
-to open the Image Selection pane. If
+outside the selection, DDG switches it to a selected image. The right end of
+the Working Directory row always shows “N of M images selected”, even before any
+JSON is loaded; click it to open the Image Selection pane. If
 any requested image is missing, the import reports the missing filenames and
 keeps the current selection.
 
@@ -141,11 +143,12 @@ image.
 ### Editing the selection
 
 The **Image Selection** pane is open by default. If you close it, reopen it from
-**View > Panes** or by clicking the status bar count. It lists every project image, including images the companion
-left out. It works with no JSON loaded, starting from all images.
+**View > Panes** or by clicking the image count on the Working Directory row.
+It lists every project image, including images the companion left out. It
+works with no JSON loaded, starting from all images.
 
 - Check or clear an image to select or deselect it. Each change applies at
-  once to every view's picker, Prev/Next, the Summary pane, the status bar, and
+  once to every view's picker, Prev/Next, the Summary pane, the image count, and
   selected-image exports. A view showing a newly deselected image moves to the
   nearest selected image after it.
 - Highlight several rows with Ctrl+click, Shift+click, or Ctrl+A. Then press
@@ -158,8 +161,9 @@ left out. It works with no JSON loaded, starting from all images.
   selected but has points is marked in amber: its points stay in the project
   but leave selected-image exports. **+** and **−** mark images added to or
   removed from the original.
-- Clicking a row previews the image in the pane, including images that are not
-  selected. Double-click or press Enter to open a selected image in the active
+- The list fills the pane. To preview images, drag the divider at the bottom
+  of the list up; clicking a row then previews the image, including images that
+  are not selected. Double-click or press Enter to open a selected image in the active
   view.
 - **Load…** opens a companion JSON file.
 - **Restore Imported** returns to the imported selection.
@@ -293,10 +297,11 @@ The **Project** pane holds Load, Save, Import, Recover, Export, and Reset. The
 middle. Hover for the full path, or right-click to copy it.
 
 The Summary pane's Image and Count columns resize by dragging the divider in
-their header. The menu bar reads File, Edit, View, Tools, Help.
+their header. A collapsed image row shows the image's total count; expand it to
+see the count for each class. The menu bar reads File, Edit, View, Tools, Help.
 
 The status bar shows state only: the current tool and class, the active view's
-drawing or selection, the selected-image count, and the save state. Short
+drawing or selection, and the save state. Short
 notices, such as “No image in the active view”, replace former pop-up messages.
 Adding a point outside the count region shows a notice instead of a dialog;
 **View > Count Region > Notify When Adding Point Outside** turns it off.

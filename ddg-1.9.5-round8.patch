@@ -1,0 +1,129 @@
+diff --git a/README.md b/README.md
+index e98b144..5ec89f2 100644
+--- a/README.md
++++ b/README.md
+@@ -297,7 +297,8 @@ The **Project** pane holds Load, Save, Import, Recover, Export, and Reset. The
+ middle. Hover for the full path, or right-click to copy it.
+ 
+ The Summary pane's Image and Count columns resize by dragging the divider in
+-their header. The menu bar reads File, Edit, View, Tools, Help.
++their header. A collapsed image row shows the image's total count; expand it to
++see the count for each class. The menu bar reads File, Edit, View, Tools, Help.
+ 
+ The status bar shows state only: the current tool and class, the active view's
+ drawing or selection, and the save state. Short
+diff --git a/changelog.md b/changelog.md
+index ceccaca..2732d3e 100644
+--- a/changelog.md
++++ b/changelog.md
+@@ -71,7 +71,8 @@ every other area is a dockable **pane**.
+   plain sentence case.
+ - Fields are headed with the view and image, for example “View 2 ·
+   IMG_0402.JPG”.
+-- The Summary pane's Image and Count columns resize by dragging.
++- The Summary pane's Image and Count columns resize by dragging. A collapsed
++  image row shows its total count; expanded, its class rows show each count.
+ - Removed Reset View and the legacy Current/Reference controls.
+ - Fix Open Directory for directories whose names contain `#` or `%`.
+ - Fix the grid extending past the image when a label or point sits near its
+diff --git a/ddg/point_widget.py b/ddg/point_widget.py
+index fc7144a..517f5d5 100644
+--- a/ddg/point_widget.py
++++ b/ddg/point_widget.py
+@@ -93,6 +93,9 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
+         self.treeView.setModel(self.model)
+         self.reset_model()
+         self.treeView.doubleClicked.connect(self.select_model_item)
++        # A collapsed image row shows its total; expanded, its class rows do.
++        self.treeView.expanded.connect(self.show_image_total)
++        self.treeView.collapsed.connect(self.show_image_total)
+ 
+         self.spinBoxPointRadius.valueChanged.connect(self.canvas.set_point_radius)
+         self.spinBoxGrid.valueChanged.connect(self.canvas.set_grid_size)
+@@ -234,6 +237,7 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
+                 image_item.appendRow([class_item, class_count])
+             if image in expanded:
+                 self.treeView.setExpanded(image_item.index(), True)
++            self.show_image_total(image_item.index())
+         if previous and previous == self.canvas.current_image_name:
+             # Same photo, different scope: stay where the analyst was looking.
+             scroll.setValue(position)
+@@ -464,6 +468,29 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
+             items[0].child(self.canvas.classes.index(class_name), 1).setText(
+                 str(class_count)
+             )
++            self.show_image_total(items[0].index())
++
++    def show_image_total(self, index: QtCore.QModelIndex) -> None:
++        """Show an image row's summed count while it is collapsed.
++
++        Expanded, the row's Count is blank and its class rows carry the counts.
++
++        Args:
++            index: Index of an image row in the Summary tree.
++        """
++        image_item: QtGui.QStandardItem | None = self.model.itemFromIndex(
++            index.siblingAtColumn(0)
++        )
++        if image_item is None or image_item.parent() is not None:
++            return  # Class rows have no total of their own.
++        total: int = sum(
++            int(image_item.child(row, 1).text() or 0)
++            for row in range(image_item.rowCount())
++        )
++        count_item: QtGui.QStandardItem | None = self.model.item(image_item.row(), 1)
++        if count_item is not None:
++            expanded: bool = self.treeView.isExpanded(image_item.index())
++            count_item.setText("" if expanded else str(total))
+ 
+     def update_ui_settings(self):
+         ui = self.canvas.ui
+diff --git a/tests/test_v195_controls.py b/tests/test_v195_controls.py
+index cbc06f2..7a5d125 100644
+--- a/tests/test_v195_controls.py
++++ b/tests/test_v195_controls.py
+@@ -433,6 +433,44 @@ def test_summary_columns_resize(window: MainWindow) -> None:
+     assert header.sectionSize(0) == 150
+ 
+ 
++def test_summary_collapsed_image_shows_total(window: MainWindow) -> None:
++    """A collapsed image row sums its classes; expanded, the classes count.
++
++    Args:
++        window: Initialized main window.
++    """
++    widget: Any = window.centralWidget()
++    canvas: Canvas = widget.canvas
++    canvas.add_class("Gull")
++    point_widget: Any = widget.point_widget
++    point_widget.display_count_tree()
++    canvas.set_current_class(0)
++    canvas.add_point(QtCore.QPointF(300, 300))
++    canvas.add_point(QtCore.QPointF(400, 300))
++    canvas.set_current_class(canvas.classes.index("Gull"))
++    canvas.add_point(QtCore.QPointF(500, 300))
++    tree: QtWidgets.QTreeView = point_widget.treeView
++    model: QtGui.QStandardItemModel = point_widget.model
++    image: QtGui.QStandardItem = model.findItems("a.png")[0]
++    count: QtGui.QStandardItem = model.item(image.row(), 1)
++    # The current image starts expanded: class rows carry the counts.
++    assert tree.isExpanded(image.index())
++    assert count.text() == ""
++    assert [image.child(row, 1).text() for row in range(image.rowCount())] == [
++        "2",
++        "1",
++    ]
++    tree.collapse(image.index())
++    assert count.text() == "3"
++    # A new point updates the collapsed total in place.
++    canvas.add_point(QtCore.QPointF(600, 300))
++    assert count.text() == "4"
++    tree.expand(image.index())
++    assert count.text() == ""
++    other: QtGui.QStandardItem = model.findItems("b.png")[0]
++    assert model.item(other.row(), 1).text() == "0"
++
++
+ def test_menu_order(window: MainWindow) -> None:
+     """The menu bar reads File, Edit, View, Tools, Help.
+ 

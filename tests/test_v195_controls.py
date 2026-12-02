@@ -149,13 +149,15 @@ def test_pane_groups_follow_docking_and_skip_floating(window: MainWindow) -> Non
     right: QtGui.QAction = window.right_panes_action
     # Summary moves right; Left Panes no longer touches it.
     window.addDockWidget(RIGHT, panes.summary)
-    assert panes.group(LEFT) == [panes.classes, panes.project]
+    assert panes.group(LEFT) == [panes.classes, panes.project, panes.photo_selection]
     left.trigger()
     assert not left.isChecked()
     assert not panes.is_open(panes.classes) and not panes.is_open(panes.project)
+    assert not panes.is_open(panes.photo_selection)
     assert panes.is_open(panes.summary)
     left.trigger()
     assert panes.is_open(panes.classes) and panes.is_open(panes.project)
+    assert panes.is_open(panes.photo_selection)
     # A floating pane belongs to neither group.
     panes.project.setFloating(True)
     left.trigger()
@@ -168,7 +170,7 @@ def test_pane_groups_follow_docking_and_skip_floating(window: MainWindow) -> Non
     panes.classes.toggleViewAction().trigger()
     assert left.isChecked()
     left.trigger()
-    assert panes.hidden[LEFT] == ["projectPane"]
+    assert panes.hidden[LEFT] == ["projectPane", "photoSelectionEditor"]
     left.trigger()
     assert panes.is_open(panes.project) and not panes.is_open(panes.classes)
     # Docking a pane into a side forgets that side's memory.
@@ -194,11 +196,16 @@ def test_layout_survives_restart_and_reset(qtbot: Any) -> None:
     panes: Any = second.panes
     assert second.dockWidgetArea(panes.summary) == RIGHT
     assert not panes.is_open(panes.classes)
-    assert panes.hidden[LEFT] == ["classesPane", "projectPane"]
+    assert panes.hidden[LEFT] == ["classesPane", "projectPane", "photoSelectionEditor"]
     second.left_panes_action.trigger()
     assert panes.is_open(panes.classes) and panes.is_open(panes.project)
     panes.reset_layout()
-    assert panes.group(LEFT) == [panes.classes, panes.summary, panes.project]
+    assert panes.group(LEFT) == [
+        panes.classes,
+        panes.summary,
+        panes.project,
+        panes.photo_selection,
+    ]
     assert all(panes.is_open(dock) for dock in panes.group(LEFT))
     assert panes.hidden == {LEFT: [], RIGHT: []}
 
@@ -426,6 +433,44 @@ def test_summary_columns_resize(window: MainWindow) -> None:
     assert header.sectionSize(0) == 150
 
 
+def test_summary_collapsed_image_shows_total(window: MainWindow) -> None:
+    """A collapsed image row sums its classes; expanded, the classes count.
+
+    Args:
+        window: Initialized main window.
+    """
+    widget: Any = window.centralWidget()
+    canvas: Canvas = widget.canvas
+    canvas.add_class("Gull")
+    point_widget: Any = widget.point_widget
+    point_widget.display_count_tree()
+    canvas.set_current_class(0)
+    canvas.add_point(QtCore.QPointF(300, 300))
+    canvas.add_point(QtCore.QPointF(400, 300))
+    canvas.set_current_class(canvas.classes.index("Gull"))
+    canvas.add_point(QtCore.QPointF(500, 300))
+    tree: QtWidgets.QTreeView = point_widget.treeView
+    model: QtGui.QStandardItemModel = point_widget.model
+    image: QtGui.QStandardItem = model.findItems("a.png")[0]
+    count: QtGui.QStandardItem = model.item(image.row(), 1)
+    # The current image starts expanded: class rows carry the counts.
+    assert tree.isExpanded(image.index())
+    assert count.text() == ""
+    assert [image.child(row, 1).text() for row in range(image.rowCount())] == [
+        "2",
+        "1",
+    ]
+    tree.collapse(image.index())
+    assert count.text() == "3"
+    # A new point updates the collapsed total in place.
+    canvas.add_point(QtCore.QPointF(600, 300))
+    assert count.text() == "4"
+    tree.expand(image.index())
+    assert count.text() == ""
+    other: QtGui.QStandardItem = model.findItems("b.png")[0]
+    assert model.item(other.row(), 1).text() == "0"
+
+
 def test_menu_order(window: MainWindow) -> None:
     """The menu bar reads File, Edit, View, Tools, Help.
 
@@ -567,7 +612,7 @@ def test_menu_groups(window: MainWindow, qtbot: Any) -> None:
 def test_project_buttons_line_up_with_working_directory(
     window: MainWindow, qtbot: Any
 ) -> None:
-    """Reset and Export sit on the Working Directory row, as do Image Selection's.
+    """Reset and Export sit on the Working Directory row.
 
     Args:
         window: Initialized main window.
@@ -575,7 +620,6 @@ def test_project_buttons_line_up_with_working_directory(
     """
     widget: CentralWidget = cast(CentralWidget, window.centralWidget())
     window.panes.reset_layout()
-    window.panes.show_pane(window.photo_selection_editor)
 
     def bottom(target: QtWidgets.QWidget) -> int:
         """Return a widget's bottom edge in window coordinates."""
@@ -587,16 +631,35 @@ def test_project_buttons_line_up_with_working_directory(
         row: int = bottom(widget.pushButtonFolder)
         assert abs(bottom(widget.point_widget.pushButtonReset) - row) <= 1
         assert abs(bottom(widget.point_widget.pushButtonExport) - row) <= 1
-        assert abs(bottom(window.photo_selection_editor.save_button) - row) <= 1
         # The Project pane keeps its buttons' height; Summary takes the rest.
         project: QtWidgets.QDockWidget = window.panes.project
         assert project.height() <= project.sizeHint().height() + 2
 
 
+def front_tab(window: QtWidgets.QMainWindow, title: str) -> str:
+    """Return the front tab's title in the dock tab bar that holds ``title``.
+
+    Qt keeps a tabbed-behind dock "visible" off-screen, so the tab bar is the
+    reliable record of which pane is in front.
+
+    Args:
+        window: Main window that owns the dock tab bars.
+        title: Title of any pane in the tab group.
+
+    Returns:
+        The current tab's title, or "" when no tab bar holds ``title``.
+    """
+    for bar in window.findChildren(QtWidgets.QTabBar):
+        titles: list[str] = [bar.tabText(index) for index in range(bar.count())]
+        if title in titles:
+            return bar.tabText(bar.currentIndex())
+    return ""
+
+
 def test_image_selection_open_by_default_and_count(
     window: MainWindow, qtbot: Any
 ) -> None:
-    """Image Selection is open by default; the status count always reopens it.
+    """Image Selection is open behind Summary; the status count brings it forward.
 
     Args:
         window: Initialized main window with images loaded.
@@ -604,7 +667,10 @@ def test_image_selection_open_by_default_and_count(
     """
     canvas: Canvas = cast(CentralWidget, window.centralWidget()).canvas
     editor: QtWidgets.QDockWidget = window.photo_selection_editor
-    assert editor.isVisible()
+    # Open as a tab behind Summary: not hidden, but not the front tab.
+    assert not editor.isHidden()
+    assert window.tabifiedDockWidgets(window.panes.summary) == [editor]
+    assert front_tab(window, "Image Selection") == "Summary"
     # No toolbar button: View ▸ Panes and the status count open the pane.
     assert not hasattr(window, "image_selection_action")
     layout_texts: list[str] = [
@@ -619,9 +685,22 @@ def test_image_selection_open_by_default_and_count(
     total: int = len(canvas.points)
     assert label.isVisible()
     assert label.text() == f"{total} of {total} images selected"
+    # The count sits at the right end of the Working Directory row.
+    widget: CentralWidget = cast(CentralWidget, window.centralWidget())
+    row: QtWidgets.QHBoxLayout = widget.horizontalLayout
+    assert row.indexOf(label) == row.count() - 1
+    assert not window.statusBar().isAncestorOf(label)
+    path: QtWidgets.QLabel = widget.labelWorkingDirectory
+    assert label.x() > path.x() + path.width()
+    assert abs(label.geometry().center().y() - path.geometry().center().y()) <= 2
+    assert label.geometry().right() >= row.geometry().right() - 2
     # Opening the directory filled the already-open list through load signals.
     tree: QtWidgets.QTreeWidget = window.photo_selection_editor.photo_list
     assert tree.topLevelItemCount() == total
+    # The list fills the pane; the preview starts collapsed.
+    assert not window.photo_selection_editor.preview_open()
+    label.click()
+    qtbot.waitUntil(lambda: front_tab(window, "Summary") == "Image Selection")
     editor.close()
     label.click()
     qtbot.waitUntil(editor.isVisible)

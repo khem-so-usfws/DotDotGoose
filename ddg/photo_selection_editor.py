@@ -109,19 +109,26 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         self.preview: QtWidgets.QLabel = QtWidgets.QLabel(body)
         self.preview.setObjectName("photoSelectionPreview")
         self.preview.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumHeight(120)
         self.preview.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Ignored,
             QtWidgets.QSizePolicy.Policy.Ignored,
         )
-        splitter: QtWidgets.QSplitter = QtWidgets.QSplitter(
+        # The list fills the pane; the preview starts collapsed below it and
+        # opens when the divider is dragged up.
+        self.splitter: QtWidgets.QSplitter = QtWidgets.QSplitter(
             QtCore.Qt.Orientation.Vertical, body
         )
-        splitter.addWidget(self.photo_list)
-        splitter.addWidget(self.preview)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        layout.addWidget(splitter, 1)
+        self.splitter.setObjectName("photoSelectionSplitter")
+        self.splitter.addWidget(self.photo_list)
+        self.splitter.addWidget(self.preview)
+        self.splitter.setCollapsible(0, False)
+        self.splitter.setCollapsible(1, True)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([1, 0])
+        self.splitter.handle(1).setToolTip(self.tr("Drag up to show a preview"))
+        self.splitter.splitterMoved.connect(self._preview_resized)
+        layout.addWidget(self.splitter, 1)
 
         bulk: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
         self.select_all_button: QtWidgets.QPushButton = self._button(
@@ -686,7 +693,34 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         self._preview_image = None
         self.preview.setPixmap(QtGui.QPixmap())
         self.preview.setText("")
-        if not name:
+        if self.preview_open():
+            self._decode_preview()
+
+    def preview_open(self) -> bool:
+        """Return whether the preview below the list has any height.
+
+        Returns:
+            True when the divider has been dragged up to show the preview.
+        """
+        return self.splitter.sizes()[1] > 0
+
+    def _preview_resized(self, _position: int, _index: int) -> None:
+        """Decode or refit the preview after the divider moves.
+
+        Args:
+            _position: New divider position.
+            _index: Moved divider.
+        """
+        if self._preview_image is None:
+            self._decode_preview()
+        else:
+            self._fit_preview()
+
+    def _decode_preview(self) -> None:
+        """Decode the highlighted image at preview size and show it."""
+        name: str = self._preview_name
+        if not name or not self.preview_open():
+            # A collapsed preview skips decoding; the divider move decodes it.
             return
         reader: QtGui.QImageReader = QtGui.QImageReader(
             os.path.join(self.canvas.directory, name)

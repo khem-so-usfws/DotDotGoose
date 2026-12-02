@@ -461,7 +461,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.app_action(menu, self.tr("About"), self.about_dialog.show)
 
     def build_status_bar(self) -> None:
-        """Make the Image Selection and save indicators clickable."""
+        """Place the clickable Image Selection count and save indicator.
+
+        The image count sits at the right end of the Working Directory row,
+        next to the directory it counts; the save state stays in the status bar.
+        """
         self.photo_selection_label: QtWidgets.QToolButton = QtWidgets.QToolButton(self)
         self.photo_selection_label.setObjectName("photoSelectionIndicator")
         self.photo_selection_label.setAutoRaise(True)
@@ -471,11 +475,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.photo_selection_label.clicked.connect(
             lambda: self.panes.show_pane(self.photo_selection_editor)
         )
-        self.statusBar().addPermanentWidget(self.photo_selection_label)
-        # Keep the save state rightmost, as before.
+        directory_row: QtWidgets.QHBoxLayout = self.centralWidget().horizontalLayout
+        # After the row's spacer, so the count is right-aligned.
+        directory_row.addWidget(self.photo_selection_label)
+        # Keep some of the elided path in view when the count shares the row.
+        path: QtWidgets.QLabel = self.centralWidget().labelWorkingDirectory
+        path.setMinimumWidth(path.fontMetrics().averageCharWidth() * 10)
         save_label: QtWidgets.QLabel = self.workspace_controls.save_indicator
-        self.statusBar().removeWidget(save_label)
-        self.statusBar().addPermanentWidget(save_label)
         save_label.show()
         save_label.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         save_label.installEventFilter(self)

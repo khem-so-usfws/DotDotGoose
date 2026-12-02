@@ -189,6 +189,26 @@ def test_working_directory_has_visible_space(window: MainWindow, qtbot: Any) -> 
     assert label.text()
 
 
+def front_tab(window: QtWidgets.QMainWindow, title: str) -> str:
+    """Return the front tab's title in the dock tab bar that holds ``title``.
+
+    Qt keeps a tabbed-behind dock "visible" off-screen, so the tab bar is the
+    reliable record of which pane is in front.
+
+    Args:
+        window: Main window that owns the dock tab bars.
+        title: Title of any pane in the tab group.
+
+    Returns:
+        The current tab's title, or "" when no tab bar holds ``title``.
+    """
+    for bar in window.findChildren(QtWidgets.QTabBar):
+        titles: list[str] = [bar.tabText(index) for index in range(bar.count())]
+        if title in titles:
+            return bar.tabText(bar.currentIndex())
+    return ""
+
+
 def test_default_pane_layout_and_manual_sizes(window: MainWindow, qtbot: Any) -> None:
     """Panes start in the default places and keep a width the user chose.
 
@@ -199,17 +219,21 @@ def test_default_pane_layout_and_manual_sizes(window: MainWindow, qtbot: Any) ->
     panes: Any = window.panes
     left: QtCore.Qt.DockWidgetArea = QtCore.Qt.DockWidgetArea.LeftDockWidgetArea
     right: QtCore.Qt.DockWidgetArea = QtCore.Qt.DockWidgetArea.RightDockWidgetArea
-    assert panes.group(left) == [panes.classes, panes.summary, panes.project]
-    assert panes.group(right) == [panes.fields, panes.photo_selection]
-    # Image Selection is open by default below Fields in the right column,
-    # not as a tab, and takes most of that column's height.
+    assert panes.group(left) == [
+        panes.classes,
+        panes.summary,
+        panes.project,
+        panes.photo_selection,
+    ]
+    assert panes.group(right) == [panes.fields]
+    # Image Selection is open by default as a tab behind Summary, so it is one
+    # click away without taking width from the views.
     window.resize(1600, 950)
     qtbot.wait(30)
+    assert window.tabifiedDockWidgets(panes.summary) == [panes.photo_selection]
+    assert not panes.photo_selection.isHidden()
+    assert front_tab(window, "Image Selection") == "Summary"
     assert window.tabifiedDockWidgets(panes.fields) == []
-    assert panes.photo_selection.isVisible()
-    assert panes.photo_selection.x() == panes.fields.x()
-    assert panes.photo_selection.y() > panes.fields.y()
-    assert panes.photo_selection.height() > panes.fields.height()
     assert panes.fields.width() >= 290
     assert [dock.windowTitle() for dock in panes.docks] == [
         "Classes",

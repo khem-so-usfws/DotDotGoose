@@ -22,7 +22,7 @@ RIGHT: QtCore.Qt.DockWidgetArea = QtCore.Qt.DockWidgetArea.RightDockWidgetArea
 SIDES: dict[QtCore.Qt.DockWidgetArea, str] = {LEFT: "left", RIGHT: "right"}
 # Bump when the saved main-window state can no longer be restored.
 # 3: Image Selection opens as its own column right of Fields.
-# 4: Image Selection opens below Fields; Project keeps its buttons' height.
+# 4: Image Selection opens as a tab behind Summary; Project keeps its buttons' height.
 LAYOUT_VERSION: int = 4
 
 
@@ -144,8 +144,6 @@ class WorkspacePanes(QtCore.QObject):
         # Panes hidden by a group button, by object name, per side.
         self.hidden: dict[QtCore.Qt.DockWidgetArea, list[str]] = {LEFT: [], RIGHT: []}
         self.syncing: bool = False
-        # True until Image Selection first opens below Fields in the default layout.
-        self.split_pending: bool = True
         window.setDockOptions(
             QtWidgets.QMainWindow.DockOption.AnimatedDocks
             | QtWidgets.QMainWindow.DockOption.AllowTabbedDocks
@@ -186,14 +184,13 @@ class WorkspacePanes(QtCore.QObject):
             self.summary.objectName(): LEFT,
             self.project.objectName(): LEFT,
             self.fields.objectName(): RIGHT,
-            self.photo_selection.objectName(): RIGHT,
+            self.photo_selection.objectName(): LEFT,
         }
         self.default_layout()
         for dock in self.docks:
             dock.toggleViewAction().toggled.connect(lambda _shown: self.sync())
             dock.dockLocationChanged.connect(lambda area, d=dock: self.docked(d, area))
             dock.topLevelChanged.connect(lambda _floating: self.sync())
-        self.photo_selection.visibilityChanged.connect(self.size_selection_split)
         for area, action in self.actions.items():
             action.toggled.connect(
                 lambda shown, side=area: self.set_group_visible(side, shown)
@@ -271,10 +268,11 @@ class WorkspacePanes(QtCore.QObject):
         return frame
 
     def default_layout(self) -> None:
-        """Dock Classes, Summary, Project left; Fields and Image Selection right.
+        """Dock Classes, Summary, Project left with Image Selection; Fields right.
 
-        Image Selection starts open below Fields in the right column, in plain
-        sight without narrowing the views.
+        Image Selection starts open as a tab behind Summary: both list the
+        project's images, and the tab keeps it one click away without taking
+        width from the views.
         """
         window: QtWidgets.QMainWindow = self.window
         for dock in self.docks:
@@ -284,12 +282,11 @@ class WorkspacePanes(QtCore.QObject):
         window.addDockWidget(LEFT, self.summary, QtCore.Qt.Orientation.Vertical)
         window.addDockWidget(LEFT, self.project, QtCore.Qt.Orientation.Vertical)
         window.addDockWidget(RIGHT, self.fields)
-        window.splitDockWidget(
-            self.fields, self.photo_selection, QtCore.Qt.Orientation.Vertical
-        )
+        window.tabifyDockWidget(self.summary, self.photo_selection)
         for dock in self.docks:
             dock.show()
-        self.fields.raise_()
+        # Summary is the front tab; Image Selection waits behind it.
+        self.summary.raise_()
         window.resizeDocks(
             [self.classes, self.fields], [300, 300], QtCore.Qt.Orientation.Horizontal
         )
@@ -299,27 +296,7 @@ class WorkspacePanes(QtCore.QObject):
             [260, 300, project_height],
             QtCore.Qt.Orientation.Vertical,
         )
-        # The split is sized once the docks have real heights (first showing).
-        self.split_pending = True
         self.hidden = {LEFT: [], RIGHT: []}
-
-    def size_selection_split(self, visible: bool) -> None:
-        """Give Image Selection most of the right column the first time it opens.
-
-        Args:
-            visible: Whether the Image Selection pane just became visible.
-        """
-        if not visible or not self.split_pending:
-            return
-        self.split_pending = False
-        if self.area(self.photo_selection) == self.area(self.fields) == RIGHT:
-            # Fields needs little height; the image list benefits from more.
-            total: int = self.fields.height() + self.photo_selection.height()
-            self.window.resizeDocks(
-                [self.fields, self.photo_selection],
-                [total * 2 // 5, total * 3 // 5],
-                QtCore.Qt.Orientation.Vertical,
-            )
 
     def reset_layout(self) -> None:
         """Restore the default pane layout and forget group memory."""
@@ -329,9 +306,6 @@ class WorkspacePanes(QtCore.QObject):
         finally:
             self.syncing = False
         self.sync()
-        if self.window.isVisible():
-            # Size the Fields / Image Selection split once the layout settles.
-            QtCore.QTimer.singleShot(0, lambda: self.size_selection_split(True))
 
     def is_open(self, dock: QtWidgets.QDockWidget) -> bool:
         """Return whether a pane is open, including a tab behind another pane.
@@ -435,9 +409,8 @@ class WorkspacePanes(QtCore.QObject):
     def restore(self) -> None:
         """Apply the saved layout, if any, after the default one."""
         state: QtCore.QByteArray | None = self.settings.value("panes/state")
-        if state and self.window.restoreState(state, LAYOUT_VERSION):
-            # A saved layout already holds the user's pane sizes.
-            self.split_pending = False
+        if state:
+            self.window.restoreState(state, LAYOUT_VERSION)
         for area, side in SIDES.items():
             names: object = self.settings.value(f"panes/hidden_{side}", [])
             if isinstance(names, str):

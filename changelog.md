@@ -15,9 +15,10 @@ every other area is a dockable **pane**.
   whatever is docked on that side, remember what they hid, and leave floating
   panes alone. The layout is saved for the app, and **View > Panes > Reset
   Layout** restores the default.
-- Image Selection is open by default below Fields in the right column. The
-  Project pane keeps its buttons' height, so Reset and Export line up with the Working
-  Directory row, as do Image Selection's buttons.
+- Image Selection is open by default as a tab behind Summary, and its list
+  fills the pane. Drag the divider at the bottom of the list up to show the
+  image preview. The Project pane keeps its buttons' height, so Reset and
+  Export line up with the Working Directory row.
 - A **Views** menu (toolbar and View menu) sets 1–4 views, arranges them as a
   Row, Column, or Grid, and reopens closed views. It replaces the Panes button.
 - Views keep their 1.9.4 controls: a draggable title bar with the view's name
@@ -51,8 +52,9 @@ every other area is a dockable **pane**.
   confirmation (use Undo). Adding a point outside the count region shows a
   notice instead of asking first. **Add** in Classes edits a new class in
   place, and deleting a class states its point count.
-- The status bar shows state only. “N of M images selected” is always shown;
-  click it to open Image Selection, or click the save indicator to save.
+- The status bar shows state only; click the save indicator to save.
+  “N of M images selected” is always shown at the right end of the Working
+  Directory row; click it to open Image Selection.
 - The window title names the project file, for example “survey.pnt —
   DotDotGoose 1.9.5”, with * while changes are unsaved.
 - Image Selection (formerly Photo Selection) holds **Load…**, **Save As…**,
@@ -69,7 +71,8 @@ every other area is a dockable **pane**.
   plain sentence case.
 - Fields are headed with the view and image, for example “View 2 ·
   IMG_0402.JPG”.
-- The Summary pane's Image and Count columns resize by dragging.
+- The Summary pane's Image and Count columns resize by dragging. A collapsed
+  image row shows its total count; expanded, its class rows show each count.
 - Removed Reset View and the legacy Current/Reference controls.
 - Fix Open Directory for directories whose names contain `#` or `%`.
 - Fix the grid extending past the image when a label or point sits near its

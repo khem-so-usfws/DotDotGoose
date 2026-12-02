@@ -93,6 +93,9 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
         self.treeView.setModel(self.model)
         self.reset_model()
         self.treeView.doubleClicked.connect(self.select_model_item)
+        # A collapsed image row shows its total; expanded, its class rows do.
+        self.treeView.expanded.connect(self.show_image_total)
+        self.treeView.collapsed.connect(self.show_image_total)
 
         self.spinBoxPointRadius.valueChanged.connect(self.canvas.set_point_radius)
         self.spinBoxGrid.valueChanged.connect(self.canvas.set_grid_size)
@@ -234,6 +237,7 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
                 image_item.appendRow([class_item, class_count])
             if image in expanded:
                 self.treeView.setExpanded(image_item.index(), True)
+            self.show_image_total(image_item.index())
         if previous and previous == self.canvas.current_image_name:
             # Same photo, different scope: stay where the analyst was looking.
             scroll.setValue(position)
@@ -464,6 +468,29 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
             items[0].child(self.canvas.classes.index(class_name), 1).setText(
                 str(class_count)
             )
+            self.show_image_total(items[0].index())
+
+    def show_image_total(self, index: QtCore.QModelIndex) -> None:
+        """Show an image row's summed count while it is collapsed.
+
+        Expanded, the row's Count is blank and its class rows carry the counts.
+
+        Args:
+            index: Index of an image row in the Summary tree.
+        """
+        image_item: QtGui.QStandardItem | None = self.model.itemFromIndex(
+            index.siblingAtColumn(0)
+        )
+        if image_item is None or image_item.parent() is not None:
+            return  # Class rows have no total of their own.
+        total: int = sum(
+            int(image_item.child(row, 1).text() or 0)
+            for row in range(image_item.rowCount())
+        )
+        count_item: QtGui.QStandardItem | None = self.model.item(image_item.row(), 1)
+        if count_item is not None:
+            expanded: bool = self.treeView.isExpanded(image_item.index())
+            count_item.setText("" if expanded else str(total))
 
     def update_ui_settings(self):
         ui = self.canvas.ui
