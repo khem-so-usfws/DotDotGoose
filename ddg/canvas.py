@@ -36,7 +36,11 @@ import numpy as np
 from PIL import Image
 from PyQt6 import QtCore, QtGui, QtWidgets
 
-from .photo_selection import PhotoSelection
+from .photo_selection import (
+    PhotoSelection,
+    selection_from_project,
+    selection_to_project,
+)
 from .annotations.model import TEXT_LABEL, AnnotationVisibilityType, Point
 from .annotations import (
     Annotation,
@@ -61,6 +65,7 @@ from .annotations import (
 _ANNOTATION_HISTORY_IMAGE_DATA_KEY: str = "__ddg_history_preserve_image_data__"
 _ANNOTATION_HISTORY_UNAVAILABLE_KEY: str = "__ddg_history_snapshot_unavailable__"
 HistoryEvent: TypeAlias = tuple[object, ...]
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".tif", ".tiff"})
 
 
 class _TextLabelItem(QtWidgets.QGraphicsPathItem):
@@ -102,6 +107,8 @@ class Canvas(QtWidgets.QGraphicsScene):
     save_finished: QtCore.pyqtSignal = QtCore.pyqtSignal(str, bool)
     history_recorded: QtCore.pyqtSignal = QtCore.pyqtSignal()
     history_cleared: QtCore.pyqtSignal = QtCore.pyqtSignal()
+    # Short, non-modal notices for the main window's status bar.
+    status_message: QtCore.pyqtSignal = QtCore.pyqtSignal(str)
 
     def __init__(self, parent: QtCore.QObject | None = None) -> None:
         """Initialize the image scene and DDG project state.
@@ -1864,11 +1871,11 @@ class Canvas(QtWidgets.QGraphicsScene):
             all_photos: Use the full project for an explicitly unfiltered export.
 
         Returns:
-            Selected filenames or all project image names in project order.
+            Selected or all project image names, both in filename order.
         """
         if self.photo_selection is not None and not all_photos:
             return list(self.photo_selection.names)
-        return list(self.points)
+        return sorted(self.points)
 
     def photo_in_scope(self, name: str) -> bool:
         """Return whether the active photo selection permits the given name."""
@@ -1979,13 +1986,45 @@ class Canvas(QtWidgets.QGraphicsScene):
             self.ui = {'grid': {'size': 200, 'color': [255, 255, 255]}, 'point': {'radius': 25, 'color': [255, 255, 0]}}
         # End Backward compat
 
-        self.colors = data['colors']
-        for class_name in data['colors']:
-            self.colors[class_name] = QtGui.QColor(self.colors[class_name][0], self.colors[class_name][1], self.colors[class_name][2])
-        self.classes = data['classes']
+        imported_colors: dict[str, QtGui.QColor] = {
+            name: QtGui.QColor(*rgb) for name, rgb in data['colors'].items()
+        }
+        imported_classes: list[str] = list(data['classes'])
+        # Keep classes that already hold dots so they stay visible and exported.
+        kept: list[str] = [
+            name
+            for name in self.classes
+            if name not in imported_classes
+            and any(self.points[image].get(name) for image in self.points)
+        ]
+        for name in kept:
+            imported_colors[name] = self.colors.get(name, QtGui.QColor(255, 255, 0))
+        self.colors = imported_colors
+        self.classes = imported_classes + kept
         self.fields_updated.emit(self.custom_fields['fields'])
         self.points_loaded.emit('')
         self.metadata_imported.emit()
+        if kept:
+            self.status_message.emit(
+                self.tr("Kept classes with existing dots: {}").format(", ".join(kept))
+            )
+
+    def load_directory(self, directory: str) -> None:
+        """Register every supported photo in the working folder.
+
+        Args:
+            directory: Working folder path.
+        """
+        self.directory = directory
+        self.directory_set.emit(self.directory)
+        # glob.escape keeps folder names containing [ ] * ? literal.
+        files: list[str] = glob.glob(os.path.join(glob.escape(directory), '*'))
+        image_list: list[str] = sorted(
+            name
+            for name in files
+            if os.path.splitext(name)[1].lower() in IMAGE_EXTENSIONS
+        )
+        self.load_images(image_list)
 
     def load(self, drop_list):
         peek = drop_list[0].toLocalFile()
@@ -1995,14 +2034,7 @@ class Canvas(QtWidgets.QGraphicsScene):
             directory = os.path.split(osx_hack)[0]
             # end
             if self.directory == '' or self.directory == directory:
-                self.directory = directory
-                self.directory_set.emit(self.directory)
-                files = glob.glob(os.path.join(self.directory, '*'))
-                image_format = [".jpg", ".jpeg", ".png", ".tif"]
-                f = (lambda x: os.path.splitext(x)[1].lower() in image_format)
-                image_list = list(filter(f, files))
-                image_list = sorted(image_list)
-                self.load_images(image_list)
+                self.load_directory(directory)
             else:
                 QtWidgets.QMessageBox.warning(self.parent(), self.tr('Warning'), self.tr('Working directory already set. Load canceled.'), QtWidgets.QMessageBox.StandardButton.Ok)
         else:
@@ -2244,8 +2276,50 @@ class Canvas(QtWidgets.QGraphicsScene):
             self.colors[class_name] = QtGui.QColor(self.colors[class_name][0], self.colors[class_name][1], self.colors[class_name][2])
         self.points_loaded.emit(self.survey_id)
         self.fields_updated.emit(self.custom_fields['fields'])
-        # Force rescan of working folder for new images
-        self.load([QtCore.QUrl('file:{}'.format(self.directory))])
+        self.photo_selection = self._restored_photo_selection(
+            data.get('photo_selection')
+        )
+        # Rescan the working folder for new images. A file: URL built from the
+        # path would truncate folder names containing '#' or '%'.
+        self.load_directory(self.directory)
+
+    def _restored_photo_selection(self, record: Any) -> PhotoSelection | None:
+        """Rebuild the saved working selection for the photos still present.
+
+        Args:
+            record: The project's ``photo_selection`` value, if any.
+
+        Returns:
+            The saved selection, narrowed to photos that still exist, or None.
+        """
+        if record is None:
+            return None
+        try:
+            selection: PhotoSelection = selection_from_project(record)
+        except ValueError:
+            self.status_message.emit(
+                self.tr("The saved photo selection was invalid and was not applied.")
+            )
+            return None
+        present: tuple[str, ...] = tuple(
+            name
+            for name in selection.names
+            if os.path.isfile(os.path.join(self.directory, name))
+        )
+        if not present:
+            self.status_message.emit(
+                self.tr("None of the saved selected photos were found.")
+            )
+            return None
+        if present != selection.names:
+            missing: int = len(selection.names) - len(present)
+            self.status_message.emit(
+                self.tr("{} saved selected photos were not found.").format(missing)
+            )
+            selection = PhotoSelection(
+                present, selection.source, selection.description, selection.baseline
+            )
+        return selection
 
     def package_points(self) -> tuple[dict[str, Any], int]:
         """Package all project data after committing pending editor text.
@@ -2273,6 +2347,9 @@ class Canvas(QtWidgets.QGraphicsScene):
                     p = {'x': point.x(), 'y': point.y()}
                     dst.append(p)
                     count += 1
+        if self.photo_selection is not None:
+            # Older DDG versions ignore this key and open the full project.
+            package['photo_selection'] = selection_to_project(self.photo_selection)
         return (package, count)
 
     def quick_save(self):
@@ -2444,7 +2521,16 @@ class Canvas(QtWidgets.QGraphicsScene):
             self.display_points()
         return True
 
-    def rename_class(self, old_class, new_class):
+    def rename_class(self, old_class: str, new_class: str) -> None:
+        """Rename or merge a class across all photos.
+
+        Undo history is cleared because recorded edits refer to the old class
+        name in every pane's queue.
+
+        Args:
+            old_class: Existing class name.
+            new_class: Replacement name, possibly an existing class to merge into.
+        """
         index = self.classes.index(old_class)
         del self.classes[index]
         if new_class not in self.classes:
@@ -2461,6 +2547,7 @@ class Canvas(QtWidgets.QGraphicsScene):
                 self.points[image][new_class] = self.points[image].pop(old_class)
         self.display_points()
         self.dirty = True
+        self._clear_history_after_class_change()
 
     def reset(self) -> None:
         """Reset project, image, annotation, and history state."""
@@ -2498,7 +2585,15 @@ class Canvas(QtWidgets.QGraphicsScene):
         self.directory_set.emit('')
         self.photo_selection_changed.emit()
 
-    def remove_class(self, class_name):
+    def remove_class(self, class_name: str) -> None:
+        """Remove a class and its dots from every photo.
+
+        Undo history is cleared so that undo cannot restore dots into a class
+        that no longer exists.
+
+        Args:
+            class_name: Existing class name.
+        """
         index = self.classes.index(class_name)
         del self.colors[class_name]
         del self.classes[index]
@@ -2507,28 +2602,47 @@ class Canvas(QtWidgets.QGraphicsScene):
                 del self.points[image][class_name]
         self.display_points()
         self.dirty = True
+        self._clear_history_after_class_change()
 
-    def save(self, override=False):
+    def _clear_history_after_class_change(self) -> None:
+        """Drop class-keyed history and tell the analyst why undo is empty."""
+        if self.undo_queue or self.redo_queue:
+            self.clear_queues()
+            self.status_message.emit(
+                self.tr("Class changed. Undo history was cleared.")
+            )
+
+    def save(self, override: bool = False) -> bool:
+        """Ask for a point-file path and save the project there.
+
+        Args:
+            override: Allow a location outside the working directory, offered
+                after a save in the working directory fails.
+
+        Returns:
+            Whether the project was saved.
+        """
         file_name = QtWidgets.QFileDialog.getSaveFileName(self.parent(), self.tr('Save Points'), os.path.join(self.directory, 'untitled.pnt'), 'Point Files (*.pnt)')
-        if file_name[0] != '':
-            if override is False and self.directory != os.path.split(file_name[0])[0]:
-                QtWidgets.QMessageBox.warning(self.parent(), self.tr('ERROR'), self.tr('You are attempting to save the pnt file outside of the working directory. Operation canceled. POINT DATA NOT SAVED.'), QtWidgets.QMessageBox.StandardButton.Ok)
-            else:
-                if self.save_points(file_name[0]) is False:
-                    msg_box = QtWidgets.QMessageBox()
-                    msg_box.setWindowTitle(self.tr('ERROR'))
-                    msg_box.setText(self.tr('Save Failed!'))
-                    msg_box.setInformativeText(self.tr('It appears you cannot save your pnt file in the working directory, possibly due to permissions.\n\nEither change the permissions on the folder or click the SAVE button and select another location outside of the working directory. Remember to copy of the pnt file back into the current working directory.'))
-                    msg_box.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Cancel)
-                    msg_box.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Save)
-                    response = msg_box.exec()
-                    if response == QtWidgets.QMessageBox.StandardButton.Save:
-                        self.save(True)
-                    else:
-                        return False
-                self.previous_file_name = file_name[0]
-                self.clear_queues()
-                return True
+        if file_name[0] == '':
+            return False
+        if override is False and self.directory != os.path.split(file_name[0])[0]:
+            QtWidgets.QMessageBox.warning(self.parent(), self.tr('ERROR'), self.tr('You are attempting to save the pnt file outside of the working directory. Operation canceled. POINT DATA NOT SAVED.'), QtWidgets.QMessageBox.StandardButton.Ok)
+            return False
+        if self.save_points(file_name[0]) is False:
+            msg_box = QtWidgets.QMessageBox()
+            msg_box.setWindowTitle(self.tr('ERROR'))
+            msg_box.setText(self.tr('Save Failed!'))
+            msg_box.setInformativeText(self.tr('It appears you cannot save your pnt file in the working directory, possibly due to permissions.\n\nEither change the permissions on the folder or click the SAVE button and select another location outside of the working directory. Remember to copy of the pnt file back into the current working directory.'))
+            msg_box.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Cancel)
+            msg_box.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Save)
+            response = msg_box.exec()
+            if response == QtWidgets.QMessageBox.StandardButton.Save:
+                # The retry records its own path; the failed path is never kept.
+                return self.save(True)
+            return False
+        self.previous_file_name = file_name[0]
+        self.clear_queues()
+        return True
 
     def save_coordinates(self, x, y):
         if self.current_image_name is not None:

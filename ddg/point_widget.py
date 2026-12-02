@@ -172,7 +172,25 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
         self.tableWidgetClasses.selectionModel().clear()
 
     def display_count_tree(self) -> None:
-        """List count data for the current photo scope in filename order."""
+        """List count data for the current photo scope in filename order.
+
+        Expanded photos and the scroll position survive the rebuild, so editing
+        the photo selection does not collapse the tree.
+        """
+        # The current photo's row is expanded automatically; keep only rows
+        # the analyst expanded so that navigation does not accumulate rows.
+        previous: str = (
+            self.model.itemFromIndex(self.current_model_index).text()
+            if self.current_model_index.isValid()
+            else ""
+        )
+        expanded: set[str] = {
+            self.model.item(row).text()
+            for row in range(self.model.rowCount())
+            if self.treeView.isExpanded(self.model.item(row).index())
+        } - {previous}
+        scroll: QtWidgets.QScrollBar = self.treeView.verticalScrollBar()
+        position: int = scroll.value()
         self.reset_model()
         for image in sorted(self.canvas.project_image_names()):
             image_item = QtGui.QStandardItem(image)
@@ -203,7 +221,13 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
                 class_count.setEditable(False)
                 class_count.setSelectable(False)
                 image_item.appendRow([class_item, class_count])
-        self.treeView.scrollTo(self.current_model_index)
+            if image in expanded:
+                self.treeView.setExpanded(image_item.index(), True)
+        if previous and previous == self.canvas.current_image_name:
+            # Same photo, different scope: stay where the analyst was looking.
+            scroll.setValue(position)
+        else:
+            self.treeView.scrollTo(self.current_model_index)
 
     def export(self, *, all_photos: bool = False) -> None:
         """Export selected photos or explicitly use the full project.

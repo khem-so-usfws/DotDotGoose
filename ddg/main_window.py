@@ -31,7 +31,8 @@ from ddg.annotation_symbology_dialog import AnnotationSymbologyDialog
 from ddg.annotations import AnnotationShape
 from ddg.annotations.model import TEXT_LABEL
 from ddg.central_graphics_view import InteractionMode
-from ddg.photo_selection import PhotoSelection, read_photo_selection
+from ddg.photo_selection import EDITED_DESCRIPTION, PhotoSelection, read_photo_selection
+from ddg.photo_selection_editor import PhotoSelectionEditor
 from ddg.workspace_controls import WorkspaceControls
 
 
@@ -59,6 +60,24 @@ class MainWindow(QtWidgets.QMainWindow):
         view_menu.setObjectName("View")
         photo_menu: QtWidgets.QMenu = view_menu.addMenu(self.tr("Photo Selection"))
         photo_menu.addAction(self.tr("Load Selection JSON…"), self.load_photo_selection)
+        self.photo_selection_editor: PhotoSelectionEditor = PhotoSelectionEditor(
+            self.centralWidget(), self
+        )
+        self.addDockWidget(
+            QtCore.Qt.DockWidgetArea.RightDockWidgetArea, self.photo_selection_editor
+        )
+        self.photo_selection_editor.hide()
+        self.edit_photo_selection_action: QtGui.QAction = photo_menu.addAction(
+            self.tr("Edit Selection"), self.edit_photo_selection
+        )
+        self.save_photo_selection_action: QtGui.QAction = photo_menu.addAction(
+            self.tr("Save Selection As…"), self.photo_selection_editor.save_as
+        )
+        self.restore_photo_selection_action: QtGui.QAction = photo_menu.addAction(
+            self.tr("Restore Imported Selection"),
+            self.photo_selection_editor.restore_original,
+        )
+        photo_menu.addSeparator()
         self.show_all_photos_action: QtGui.QAction = photo_menu.addAction(
             self.tr("Show All Photos"),
             lambda: self.centralWidget().apply_photo_selection(None),
@@ -68,6 +87,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().addPermanentWidget(self.photo_selection_label)
         self.centralWidget().canvas.photo_selection_changed.connect(
             self.update_photo_selection_indicator
+        )
+        self.centralWidget().canvas.status_message.connect(
+            lambda message: self.statusBar().showMessage(message, 8000)
         )
         self.update_photo_selection_indicator()
         self.navigator_action: QtGui.QAction = view_menu.addAction(
@@ -527,7 +549,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         selected: PhotoSelection | None = widget.canvas.photo_selection
         initial_folder: str = (
-            str(selected.source.parent) if selected else widget.canvas.directory
+            str(selected.source.parent)
+            if selected and selected.source
+            else widget.canvas.directory
         )
         file_name: str
         file_name, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -555,7 +579,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """Show how many project photos are in the active filter."""
         canvas: Canvas = self.centralWidget().canvas
         selection: PhotoSelection | None = canvas.photo_selection
+        edited: bool = (
+            selection is not None and selection.description == EDITED_DESCRIPTION
+        )
         self.show_all_photos_action.setEnabled(selection is not None)
+        self.save_photo_selection_action.setEnabled(edited)
+        self.restore_photo_selection_action.setEnabled(edited)
         self.photo_selection_label.setVisible(selection is not None)
         if selection is not None:
             self.photo_selection_label.setText(
@@ -563,9 +592,28 @@ class MainWindow(QtWidgets.QMainWindow):
                     len(selection.names), len(canvas.points)
                 )
             )
-            self.photo_selection_label.setToolTip(
-                f"{selection.description}\n{selection.source}"
+            lines: list[str] = [selection.description]
+            original: PhotoSelection | None = selection.original
+            if edited and original is not None and original.source is not None:
+                lines.append(self.tr("Based on {}").format(original.source))
+            if selection.source is not None and (
+                not edited or original is None or selection.source != original.source
+            ):
+                lines.append(str(selection.source))
+            self.photo_selection_label.setToolTip("\n".join(lines))
+
+    def edit_photo_selection(self) -> None:
+        """Show the photo selection editor for the open project."""
+        if not self.centralWidget().canvas.points:
+            QtWidgets.QMessageBox.information(
+                self,
+                self.tr("Photo Selection"),
+                self.tr("Open the photo folder or a DDG project first."),
             )
+            return
+        self.photo_selection_editor.show()
+        self.photo_selection_editor.raise_()
+        self.photo_selection_editor.refresh()
 
     def start_cutline(self) -> None:
         """Start native cutline drawing."""

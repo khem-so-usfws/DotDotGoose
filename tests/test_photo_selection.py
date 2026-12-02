@@ -243,7 +243,10 @@ def test_export_scope_and_full_project_save(
     data = json.loads(project.read_text(encoding="utf-8"))
     assert set(data["points"]) == {"a.png", *selected}
     assert data["points"]["a.png"]["Bird"] == [{"x": 300.0, "y": 400.0}]
+    assert data["photo_selection"]["names"] == selected
     canvas.load_points(str(project))
-    assert canvas.photo_selection is None
+    # The working selection is reopened with the project; all data is kept.
+    restored: PhotoSelection | None = canvas.photo_selection
+    assert restored is not None and restored.names == tuple(selected)
     assert set(canvas.points) == {"a.png", *selected}
-    assert not window.photo_selection_label.isVisible()
+    assert window.photo_selection_label.isVisible()

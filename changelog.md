@@ -3,6 +3,36 @@
 This changelog describes changes in this fork relative to upstream DotDotGoose
 1.7.1.
 
+## 1.9.4
+
+- Edit the photo selection in DotDotGoose after loading Auto-DDG Cutline's
+  JSON. Open View → Photo Selection → Edit Selection to list every project
+  photo, including photos the companion excluded, and include or exclude each one.
+- Search the list by filename, include, exclude, or invert all filtered photos,
+  and see added and removed photos marked against the imported selection. Each
+  row shows its dot total, and excluded photos with dots are marked.
+- Preview any photo, including excluded photos, inside the selection pane.
+- Restore the imported selection at any time. Save the edited selection as a
+  new JSON file that records the original file, its checksum, and the photos
+  added or removed. Original Auto-DDG Cutline files are never overwritten.
+- Start a selection from all photos when no JSON is loaded.
+- Edits update navigation, every pane's photo picker, the status bar count, and
+  selected-photo exports immediately. A pane showing an excluded photo moves to
+  the nearest included photo instead of the first one.
+- Save the working selection and its original in the project file and restore
+  them when the project is reopened. Project saves still retain all photos.
+- Keep expanded photos and the scroll position in the count sidebar when the
+  selection changes.
+- Fix a crash when using Undo or Redo after renaming or removing a class.
+  Changing a class now clears undo history and says so in the status bar.
+- Fix Save so that choosing another location after a failed save becomes the
+  project's save location.
+- Fix reopening projects in folders whose names contain `#`, `%`, or brackets.
+- Load `.tiff` photos as well as `.tif`.
+- Keep classes that already hold dots when importing metadata from another
+  project.
+- List photos in filename order in every export.
+
 ## 1.9.3
 
 - Place outlined text labels on photos in any docked or floating pane using the

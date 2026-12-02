@@ -34,11 +34,11 @@ from ddg import PointWidget
 from ddg.fields import BoxText, LineText
 from ddg.annotation_properties_dialog import AnnotationPropertiesDialog
 from ddg.count_region_qa_dialog import CountRegionQADialog
-from ddg.annotations import Annotation, AnnotationShape
+from ddg.annotations import Annotation
 from ddg.annotations.model import AnnotationVisibilityType
 from ddg.central_graphics_view import CentralGraphicsView, InteractionMode
 from ddg.compare_pane import ComparePane
-from ddg.image_workspace import ImageWorkspace
+from ddg.image_workspace import ImageWorkspace, nearest_photo
 from ddg.photo_selection import PhotoSelection
 from ddg.workspace_feedback import WorkspaceFeedback
 from ddg.responsive_workspace import ResponsiveWorkspace
@@ -416,6 +416,8 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         ):
             return False
         self.canvas.photo_selection = selection
+        # The working selection is saved with the project.
+        self.canvas.dirty = True
         if self.image_workspace is not None:
             self.image_workspace.refresh_after_photo_selection()
         else:
@@ -423,7 +425,12 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
                 selection is not None
                 and self.canvas.current_image_name not in selection.names
             ):
-                self.load_current_image(selection.names[0])
+                self.load_current_image(
+                    nearest_photo(
+                        self.canvas.current_image_name, list(selection.names), set()
+                    )
+                    or selection.names[0]
+                )
             if self._compare_enabled and not self._available_reference_images():
                 self.reference_canvas.release_image()
             self.refresh_compare_images(load_if_needed=self._compare_enabled)

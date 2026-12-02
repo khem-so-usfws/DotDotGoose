@@ -4,7 +4,7 @@ DotDotGoose is a free, open source tool for manually counting objects in images.
 This fork extends upstream DotDotGoose 1.7.1 with native annotations, up to four dockable
 image panes, and shared counting and editing tools.
 
-Current fork version **1.9.3**.
+Current fork version **1.9.4**.
 
 Count points and annotations retain original-image pixel coordinates, making
 them suitable for review, analysis, and future computer-assisted counting.
@@ -16,7 +16,7 @@ Download the Windows x64 ZIP from this fork's
 Extract the entire archive, then run `DotDotGoose.exe` inside the extracted
 folder. Keep the bundled runtime files alongside the executable.
 
-The 1.9.3 package is named `DotDotGoose-1.9.3-windows-x64.zip`. Python and Conda
+The 1.9.4 package is named `DotDotGoose-1.9.4-windows-x64.zip`. Python and Conda
 are required only when running from source or building a release.
 
 ## Counting and image panes
@@ -88,8 +88,40 @@ exports the active photo. Save and recovery include the full project, and
 image annotation sidecars stay with their respective photos.
 
 Choose **View → Photo Selection → Show All Photos** to clear the filter.
-A filter applies to the current session. Opening another project or resetting
-the workspace clears it.
+Saving the project stores the working selection in the `.pnt`, so reopening
+the project restores it. Older DDG versions ignore it and open every photo.
+
+### Editing the selection
+
+Choose **View → Photo Selection → Edit Selection** to open the selection pane.
+It docks beside the workspace or floats, and lists every project photo,
+including photos the companion excluded. It works with no JSON loaded, starting
+from all photos.
+
+- Check or clear a photo to include or exclude it. Each change applies at once
+  to every pane's picker, Previous/Next, the count sidebar, the status bar, and
+  selected-photo exports. A pane showing a newly excluded photo moves to the
+  nearest included photo after it.
+- Type in the filter box to narrow the list by filename. **Include filtered**,
+  **Exclude filtered**, and **Invert filtered** act only on the listed rows.
+- The **Dots** column shows each photo's dot total. An excluded photo with dots
+  is marked in amber: its dots stay in the project but leave selected-photo
+  exports. **+** and **−** mark photos added to or removed from the original.
+- Selecting a row previews the photo in the pane, including excluded photos.
+  Double-click or press Enter to open an included photo in the active pane.
+- **Restore Original** (also **View → Photo Selection → Restore Imported
+  Selection**) returns to the imported selection.
+- **Save As…** (also **Save Selection As…**) writes a new JSON file, suggested
+  as `<original name>-ddg-edited.json`. It never overwrites the original file,
+  `selection-plan.json`, `tier2-selection.json`, or `run.json`.
+
+At least one photo stays included. Saved files use the companion's
+`selection-plan.json` layout (`schema_version` 1, `photos`, `counting_set`) with
+`counting_set_source` set to `analyst`, and record their provenance:
+`source_application` (`DotDotGoose`), `source_version`, `created_at`,
+`original_selection` (relative path, SHA-256, description, and filenames), and
+`modification_history` (photos added and removed). DDG reloads these files with
+their original, so Restore Original still works.
 
 ## Native annotations and shape editing
 
@@ -267,8 +299,8 @@ The script runs the tests, builds the application using `DotDotGoose.spec`, adds
 the license and documentation, and creates the versioned folder and ZIP.
 
 ```text
-dist\DotDotGoose-1.9.3-windows-x64\DotDotGoose.exe
-dist\DotDotGoose-1.9.3-windows-x64.zip
+dist\DotDotGoose-1.9.4-windows-x64\DotDotGoose.exe
+dist\DotDotGoose-1.9.4-windows-x64.zip
 ```
 
 The package version comes from `ddg.__version__`. Generated `build/` and `dist/`
@@ -286,8 +318,8 @@ folder, add the documentation, and create the ZIP.
 Run these commands from the repository root in Anaconda Prompt.
 
 ```bat
-set "DDG_STAGE=%TEMP%\ddg-1.9.3-release-%RANDOM%"
-set "DDG_PACKAGE=DotDotGoose-1.9.3-windows-x64"
+set "DDG_STAGE=%TEMP%\ddg-1.9.4-release-%RANDOM%"
+set "DDG_PACKAGE=DotDotGoose-1.9.4-windows-x64"
 
 powershell.exe -NoProfile -Command "$ErrorActionPreference='Stop'; $package=Join-Path $env:DDG_STAGE $env:DDG_PACKAGE; New-Item -ItemType Directory -Path $package -Force | Out-Null; Get-ChildItem -LiteralPath 'dist\DotDotGoose' -Force | Copy-Item -Destination $package -Recurse -Force; Copy-Item -LiteralPath 'LICENSE','README.md','changelog.md','docs' -Destination $package -Recurse; $zip=$package+'.zip'; Compress-Archive -LiteralPath $package -DestinationPath $zip -CompressionLevel Optimal; Get-Item -LiteralPath $zip | Select-Object FullName,Length"
 
@@ -304,18 +336,18 @@ annotations, rotation, enhancement, recovery, undo/redo, and export. Include a
 Windows machine without Python or Conda when testing the packaged application.
 
 For each new release, commit the final source, push the release branch, and
-create an annotated version tag. The example below uses `main` and `v1.9.3`.
+create an annotated version tag. The example below uses `main` and `v1.9.4`.
 Use a new version for a release following an already published tag.
 
 ```bat
 git push origin main
-git tag -a v1.9.3 -m "DotDotGoose 1.9.3"
-git push origin refs/tags/v1.9.3
+git tag -a v1.9.4 -m "DotDotGoose 1.9.4"
+git push origin refs/tags/v1.9.4
 ```
 
 Create a release from that tag on the
 [GitHub Releases page](https://github.com/khem-so-usfws/DotDotGoose/releases),
-add release notes, and attach `DotDotGoose-1.9.3-windows-x64.zip`. The attached
+add release notes, and attach `DotDotGoose-1.9.4-windows-x64.zip`. The attached
 Windows ZIP contains the executable and runtime files. GitHub's automatic
 source archives contain the source code.
 
@@ -339,7 +371,9 @@ During October and November 2026, OpenAI ChatGPT helped generate and revise
 Python code, automated tests, and documentation for this fork, including work
 on native annotations, dockable image panes, and workspace controls.
 Development of versions 1.9.1 through 1.9.3 used OpenAI Codex with the GPT-6 model
-family.
+family. In December 2026, development of version 1.9.4 used Anthropic Claude
+through Claude Code, including the photo selection editor, project fixes, tests,
+and documentation.
 Automated tests check the affected workflows. The fork maintainer reviews
 changes, tests the Windows releases, and is responsible for the released software.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from bisect import bisect_left
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, TypedDict
 
@@ -14,6 +15,34 @@ if TYPE_CHECKING:
     from .central_graphics_view import CentralGraphicsView
     from .central_widget import CentralWidget
     from .compare_pane import ComparePane
+
+
+def nearest_photo(photo: str | None, names: list[str], used: set[str]) -> str | None:
+    """Choose a replacement close to an excluded photo in filename order.
+
+    Args:
+        photo: Photo that left the selection, if any.
+        names: In-scope photos in filename order.
+        used: Photos already shown in other panes.
+
+    Returns:
+        The first unused photo after ``photo``, else the closest unused photo
+        before it, else the nearest photo even if another pane shows it.
+    """
+    if not names:
+        return None
+    if photo is None:
+        return next((name for name in names if name not in used), names[0])
+    # Filename order is the shared navigation order, so the insertion point is
+    # where the excluded photo would have been.
+    split: int = bisect_left(names, photo)
+    after: list[str] = names[split:]
+    before: list[str] = list(reversed(names[:split]))
+    for candidate in after + before:
+        if candidate not in used:
+            return candidate
+    # A small selection can be shared by several open panes.
+    return (after + before)[0]
 
 
 class SavedWorkspace(TypedDict):
@@ -504,11 +533,7 @@ class ImageWorkspace(QtCore.QObject):
         for name, (pane, canvas) in self.widget.image_panes.items():
             selected: str | None = canvas.current_image_name or self.photos.get(name)
             if selected not in names:
-                # A small selection can be shared by several open panes.
-                selected = next(
-                    (photo for photo in names if photo not in used),
-                    names[0] if names else None,
-                )
+                selected = nearest_photo(selected, names, used)
             if selected:
                 used.add(selected)
             pane.set_images(names, selected)
