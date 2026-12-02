@@ -1,8 +1,8 @@
-"""Dockable editor for the project's working photo selection.
+"""Image Selection pane: edit the project's working image selection.
 
-The editor lists every project photo, including photos the companion excluded,
+The pane lists every project image, including images the companion left out,
 and applies each change through ``CentralWidget.apply_photo_selection`` so
-navigation, pane pickers, the sidebar, and exports stay in step.
+navigation, view pickers, the Summary pane, and exports stay in step.
 """
 
 from __future__ import annotations
@@ -27,16 +27,20 @@ if TYPE_CHECKING:
     from .canvas import Canvas
     from .central_widget import CentralWidget
 
-# Column positions in the photo list.
+# Column positions in the image list.
 PHOTO_COLUMN: int = 0
-DOTS_COLUMN: int = 1
+COUNT_COLUMN: int = 1
+DOTS_COLUMN: int = COUNT_COLUMN
 CHANGE_COLUMN: int = 2
 # Longest preview edge in device-independent pixels; keeps decoding cheap.
 PREVIEW_EDGE: int = 640
 
 
 class PhotoSelectionEditor(QtWidgets.QDockWidget):
-    """Include or exclude any project photo and save the result as new JSON."""
+    """Select any project image and save the result as new JSON."""
+
+    # The pane's Load… button; MainWindow owns the file dialog and import.
+    load_requested: QtCore.pyqtSignal = QtCore.pyqtSignal()
 
     def __init__(
         self, widget: CentralWidget, parent: QtWidgets.QWidget | None = None
@@ -47,7 +51,7 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
             widget: Central widget that owns the canvas and the photo filter.
             parent: Main window hosting the dock.
         """
-        super().__init__("Photo Selection", parent)
+        super().__init__("Image Selection", parent)
         self.setObjectName("photoSelectionEditor")
         self.setFeatures(
             self.DockWidgetFeature.DockWidgetClosable
@@ -66,12 +70,6 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
 
-        self.filter_edit: QtWidgets.QLineEdit = QtWidgets.QLineEdit(body)
-        self.filter_edit.setPlaceholderText(self.tr("Filter by filename"))
-        self.filter_edit.setClearButtonEnabled(True)
-        self.filter_edit.textChanged.connect(self.apply_filter)
-        layout.addWidget(self.filter_edit)
-
         self.stats_label: QtWidgets.QLabel = QtWidgets.QLabel(body)
         self.stats_label.setObjectName("photoSelectionStats")
         self.stats_label.setWordWrap(True)
@@ -82,14 +80,24 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         self.photo_list.setRootIsDecorated(False)
         self.photo_list.setUniformRowHeights(True)
         self.photo_list.setHeaderLabels(
-            [self.tr("Photo"), self.tr("Dots"), self.tr("Change")]
+            [self.tr("Image"), self.tr("Count"), self.tr("Change")]
         )
+        # Ctrl+click, Shift+click, and Ctrl+A highlight rows for batch changes.
+        self.photo_list.setSelectionMode(
+            QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.photo_list.setContextMenuPolicy(
+            QtCore.Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.photo_list.customContextMenuRequested.connect(self._context_menu)
+        self.photo_list.installEventFilter(self)
+        self.photo_list.viewport().installEventFilter(self)
         header: QtWidgets.QHeaderView = self.photo_list.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(
             PHOTO_COLUMN, QtWidgets.QHeaderView.ResizeMode.Stretch
         )
-        for column in (DOTS_COLUMN, CHANGE_COLUMN):
+        for column in (COUNT_COLUMN, CHANGE_COLUMN):
             header.setSectionResizeMode(
                 column, QtWidgets.QHeaderView.ResizeMode.ResizeToContents
             )
@@ -116,20 +124,21 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         layout.addWidget(splitter, 1)
 
         bulk: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
-        self.include_button: QtWidgets.QPushButton = self._button(
-            self.tr("Include filtered"), lambda: self.set_filtered(True), bulk
-        )
-        self.exclude_button: QtWidgets.QPushButton = self._button(
-            self.tr("Exclude filtered"), lambda: self.set_filtered(False), bulk
+        self.select_all_button: QtWidgets.QPushButton = self._button(
+            self.tr("Select All"), lambda: self.set_all(True), bulk
         )
         self.invert_button: QtWidgets.QPushButton = self._button(
-            self.tr("Invert filtered"), lambda: self.set_filtered(None), bulk
+            self.tr("Invert"), lambda: self.set_all(None), bulk
         )
+        bulk.addStretch(1)
         layout.addLayout(bulk)
 
         footer: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        self.load_button: QtWidgets.QPushButton = self._button(
+            self.tr("Load…"), self.load_requested.emit, footer
+        )
         self.restore_button: QtWidgets.QPushButton = self._button(
-            self.tr("Restore Original"), self.restore_original, footer
+            self.tr("Restore Imported"), self.restore_original, footer
         )
         footer.addStretch(1)
         self.save_button: QtWidgets.QPushButton = self._button(
@@ -140,7 +149,10 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
 
         self.canvas.photo_selection_changed.connect(self.refresh)
         self.canvas.update_point_count.connect(self._update_dots)
-        self.canvas.image_loaded.connect(lambda *_: self._mark_current())
+        # The pane is open by default: follow newly loaded images and projects.
+        # A same-list refresh only updates rows in place and bolds the current one.
+        self.canvas.image_loaded.connect(lambda *_: self.refresh())
+        self.canvas.points_loaded.connect(lambda *_: self.refresh())
         self.visibilityChanged.connect(lambda visible: visible and self.refresh())
         self.refresh()
 
@@ -263,7 +275,6 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
                 self._style_item(item)
         finally:
             self._populating = False
-        self.apply_filter(self.filter_edit.text())
         if current_name:
             matches: list[QtWidgets.QTreeWidgetItem] = self.photo_list.findItems(
                 current_name, QtCore.Qt.MatchFlag.MatchExactly, PHOTO_COLUMN
@@ -276,7 +287,7 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         self._update_actions()
 
     def _style_item(self, item: QtWidgets.QTreeWidgetItem) -> None:
-        """Show inclusion, change markers, and dots on excluded photos.
+        """Show selection, change markers, and points on unselected images.
 
         Args:
             item: Row to style from its check state.
@@ -295,13 +306,13 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         item.setText(DOTS_COLUMN, str(dots))
         item.setToolTip(DOTS_COLUMN, "")
         if not included and dots:
-            # Subtle warning: these dots leave the selected-photo exports.
+            # Subtle warning: these points leave the selected-image exports.
             item.setForeground(DOTS_COLUMN, QtGui.QBrush(QtGui.QColor(214, 140, 0)))
             item.setToolTip(
                 DOTS_COLUMN,
                 self.tr(
-                    "Excluded photo with {} dots. They stay in the project but "
-                    "are left out of selected-photo exports."
+                    "Image not selected, with {} points. They stay in the project "
+                    "but are left out of selected-image exports."
                 ).format(dots),
             )
         change: str = ""
@@ -356,36 +367,25 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         added: int = len(included - original)
         removed: int = len(original - included)
         parts: list[str] = [
-            self.tr("Included {}").format(len(included)),
-            self.tr("Excluded {}").format(total - len(included)),
-            self.tr("Total {}").format(total),
-            (
-                self.tr("Imported {}").format(len(original))
-                if has_original
-                else self.tr("Original: all photos")
-            ),
-            self.tr("Changes {} (+{} −{})").format(added + removed, added, removed),
+            self.tr("{} of {} selected").format(len(included), total),
         ]
+        if added or removed:
+            parts.append(
+                self.tr("+{} −{} from {}").format(
+                    added,
+                    removed,
+                    self.tr("imported") if has_original else self.tr("all"),
+                )
+            )
         self.stats_label.setText(" · ".join(parts))
 
     def _update_actions(self) -> None:
         """Enable the buttons that apply to the current state."""
         has_photos: bool = bool(self.canvas.points)
-        for button in (self.include_button, self.exclude_button, self.invert_button):
+        for button in (self.select_all_button, self.invert_button):
             button.setEnabled(has_photos)
         self.restore_button.setEnabled(self.is_edited())
         self.save_button.setEnabled(self.is_edited())
-
-    def apply_filter(self, text: str) -> None:
-        """Hide rows whose filename does not contain the filter text.
-
-        Args:
-            text: Case-insensitive filename fragment.
-        """
-        needle: str = text.strip().casefold()
-        for index in range(self.photo_list.topLevelItemCount()):
-            item: QtWidgets.QTreeWidgetItem = self.photo_list.topLevelItem(index)
-            item.setHidden(bool(needle) and needle not in item.text(0).casefold())
 
     # --------------------------------------------------------------- editing
 
@@ -409,29 +409,185 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         """
         if self._populating or column != PHOTO_COLUMN:
             return
+        highlighted: list[QtWidgets.QTreeWidgetItem] = self.photo_list.selectedItems()
+        if item in highlighted and len(highlighted) > 1:
+            # A checkbox click on a highlighted row applies to every highlighted row.
+            self.set_highlighted(
+                item.checkState(PHOTO_COLUMN) == QtCore.Qt.CheckState.Checked
+            )
+            return
         checked: set[str] = self._checked_names()
         # Only a changed checkbox is an edit; other item changes are cosmetic.
         if checked != self.included_names():
             self.apply_names(checked)
 
-    def set_filtered(self, include: bool | None) -> None:
-        """Include, exclude, or invert every row the filter shows.
+    def set_all(self, include: bool | None) -> bool:
+        """Select every image, or invert the selection.
 
         Args:
-            include: True to include, False to exclude, None to invert.
+            include: True to select every image, None to invert.
+
+        Returns:
+            Whether the selection was applied.
+        """
+        current: set[str] = self.included_names()
+        names: set[str] = set()
+        for name in self.project_names():
+            if not self._exists(name):
+                continue
+            if (name not in current) if include is None else include:
+                names.add(name)
+        return self.apply_names(names)
+
+    def highlighted_names(self) -> list[str]:
+        """Return the highlighted rows' images in list order."""
+        return [
+            item.text(PHOTO_COLUMN)
+            for item in (
+                self.photo_list.topLevelItem(index)
+                for index in range(self.photo_list.topLevelItemCount())
+            )
+            if item.isSelected()
+        ]
+
+    def set_highlighted(self, select: bool) -> bool:
+        """Select or deselect every highlighted image at once.
+
+        Args:
+            select: True to select the highlighted images, False to deselect.
+
+        Returns:
+            Whether the selection was applied.
         """
         names: set[str] = self.included_names()
-        for index in range(self.photo_list.topLevelItemCount()):
-            item: QtWidgets.QTreeWidgetItem = self.photo_list.topLevelItem(index)
-            name: str = item.text(PHOTO_COLUMN)
-            if item.isHidden() or not self._exists(name):
-                continue
-            wanted: bool = (name not in names) if include is None else include
-            if wanted:
+        for name in self.highlighted_names():
+            if select:
                 names.add(name)
             else:
                 names.discard(name)
-        self.apply_names(names)
+        return self.apply_names(names)
+
+    def _toggle_highlighted(self) -> None:
+        """Flip the highlighted rows, following the current row's state."""
+        current: QtWidgets.QTreeWidgetItem | None = self.photo_list.currentItem()
+        if not self.highlighted_names():
+            if current is None:
+                return
+            current.setSelected(True)
+        checked: bool = (
+            current is not None
+            and current.checkState(PHOTO_COLUMN) == QtCore.Qt.CheckState.Checked
+        )
+        self.set_highlighted(not checked)
+
+    def _context_menu(self, position: QtCore.QPoint) -> None:
+        """Offer Select and Deselect for the highlighted rows.
+
+        Args:
+            position: Click position in viewport coordinates.
+        """
+        count: int = len(self.highlighted_names())
+        if not count:
+            return
+        menu: QtWidgets.QMenu = QtWidgets.QMenu(self)
+        suffix: str = self.tr(" {} Images").format(count) if count > 1 else ""
+        menu.addAction(self.tr("Select") + suffix, lambda: self.set_highlighted(True))
+        menu.addAction(
+            self.tr("Deselect") + suffix, lambda: self.set_highlighted(False)
+        )
+        current: QtWidgets.QTreeWidgetItem | None = self.photo_list.currentItem()
+        if current is not None:
+            menu.addSeparator()
+            menu.addAction(
+                self.tr("Open in Active View"),
+                lambda: self._open_in_pane(current, PHOTO_COLUMN),
+            )
+        menu.popup(self.photo_list.viewport().mapToGlobal(position))
+
+    def _checkbox_item(
+        self, position: QtCore.QPoint
+    ) -> QtWidgets.QTreeWidgetItem | None:
+        """Return the row whose checkbox is under a viewport position.
+
+        Args:
+            position: Point in viewport coordinates.
+
+        Returns:
+            The row, or None when the point is not on a checkbox.
+        """
+        item: QtWidgets.QTreeWidgetItem | None = self.photo_list.itemAt(position)
+        if item is None:
+            return None
+        option: QtWidgets.QStyleOptionViewItem = QtWidgets.QStyleOptionViewItem()
+        self.photo_list.initViewItemOption(option)
+        option.rect = self.photo_list.visualItemRect(item)
+        option.features |= (
+            QtWidgets.QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
+        )
+        check: QtCore.QRect = self.photo_list.style().subElementRect(
+            QtWidgets.QStyle.SubElement.SE_ItemViewItemCheckIndicator,
+            option,
+            self.photo_list,
+        )
+        return item if check.contains(position) else None
+
+    def _batch_checkbox_click(self, event: QtGui.QMouseEvent) -> bool:
+        """Apply a checkbox click on a highlighted row to every highlighted row.
+
+        The click is consumed so the highlight survives for the next change.
+
+        Args:
+            event: Mouse event on the list viewport.
+
+        Returns:
+            True when the event was handled here.
+        """
+        if event.button() != QtCore.Qt.MouseButton.LeftButton or event.modifiers():
+            return False
+        item: QtWidgets.QTreeWidgetItem | None = self._checkbox_item(
+            event.position().toPoint()
+        )
+        if (
+            item is None
+            or not item.isSelected()
+            or len(self.photo_list.selectedItems()) < 2
+            or not item.flags() & QtCore.Qt.ItemFlag.ItemIsUserCheckable
+        ):
+            return False
+        if event.type() == QtCore.QEvent.Type.MouseButtonRelease:
+            self.set_highlighted(
+                item.checkState(PHOTO_COLUMN) != QtCore.Qt.CheckState.Checked
+            )
+        return event.type() in (
+            QtCore.QEvent.Type.MouseButtonPress,
+            QtCore.QEvent.Type.MouseButtonRelease,
+            QtCore.QEvent.Type.MouseButtonDblClick,
+        )
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        """Apply Space and checkbox clicks to every highlighted row.
+
+        Args:
+            watched: The image list or its viewport.
+            event: Event about to be delivered.
+
+        Returns:
+            True when the event was handled here.
+        """
+        if watched is self.photo_list.viewport() and isinstance(
+            event, QtGui.QMouseEvent
+        ):
+            return self._batch_checkbox_click(event)
+        if (
+            watched is self.photo_list
+            and event.type() == QtCore.QEvent.Type.KeyPress
+            and isinstance(event, QtGui.QKeyEvent)
+            and event.key() == QtCore.Qt.Key.Key_Space
+            and not event.modifiers()
+        ):
+            self._toggle_highlighted()
+            return True
+        return super().eventFilter(watched, event)
 
     def apply_names(self, names: set[str]) -> bool:
         """Make the given photos the working selection.
@@ -444,7 +600,7 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         """
         names = {name for name in names if self._exists(name)}
         if not names:
-            self._notice(self.tr("Keep at least one photo in the selection."))
+            self._notice(self.tr("Keep at least one image selected."))
             self.refresh()
             return False
         current: PhotoSelection | None = self.canvas.photo_selection
@@ -488,7 +644,7 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         file_name: str
         file_name, _ = QtWidgets.QFileDialog.getSaveFileName(
             self,
-            self.tr("Save Photo Selection"),
+            self.tr("Save Image Selection"),
             str(suggested),
             self.tr("JSON files (*.json)"),
         )
@@ -503,7 +659,7 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
                 target, selection, self.project_names(), __version__
             )
         except (OSError, ValueError) as error:
-            QtWidgets.QMessageBox.warning(self, self.tr("Photo Selection"), str(error))
+            QtWidgets.QMessageBox.warning(self, self.tr("Image Selection"), str(error))
             return None
         # The saved file becomes the working source; its original is kept.
         self.widget.apply_photo_selection(saved)
@@ -587,7 +743,7 @@ class PhotoSelectionEditor(QtWidgets.QDockWidget):
         if self.canvas.photo_in_scope(name) and self._exists(name):
             self.widget.load_active_image(name)
         else:
-            self._notice(self.tr("Include {} to open it in a pane.").format(name))
+            self._notice(self.tr("Select {} to open it in a view.").format(name))
 
     def _notice(self, message: str) -> None:
         """Show a short status-bar message through the canvas.

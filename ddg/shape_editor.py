@@ -147,26 +147,33 @@ class ShapeEditor(QtCore.QObject):
 
     def instructions(self) -> str:
         """Describe the next gesture for the current stage of editing."""
+        # Same shape as the drawing status: tool · next step · keys.
         if self.tracing:
             return (
-                "Trace · click where to leave the cutline. Esc cancels tracing."
+                "Trace · click where to leave the line · Esc cancel"
                 if self.trace_start is not None
-                else "Trace · click where to join a visible cutline. Esc cancels tracing."
+                else "Trace · click where to join a line · Esc cancel"
             )
         if self.tool is ShapeTool.VERTICES:
-            return "Edit Vertices · drag a vertex, click an edge to insert, Shift+click to select several, Delete to remove."
+            return (
+                "Edit Vertices · drag a vertex · click an edge to add · "
+                "Shift+click selects · Del remove"
+            )
         if self.tool is ShapeTool.LINE_END:
             if self.end is None:
-                return "Trim/Extend · click the endpoint you want to change."
+                return "Trim/Extend · click the end to change"
             if not self.results:
-                return "Click along the line to trim, or sketch outward to extend. Esc cancels."
-            return "Trim/Extend · Enter applies the preview. Esc cancels."
+                return (
+                    "Trim/Extend · click along to trim or sketch out to extend"
+                    " · Esc cancel"
+                )
+            return "Trim/Extend · Enter apply · Esc cancel"
         if self.tool is ShapeTool.RESHAPE:
             if len(self.results) > 1 and self.choice is None:
-                return "Reshape · click the polygon area to keep. Esc cancels."
+                return "Reshape · click the area to keep · Esc cancel"
             if self.results:
-                return "Reshape · Enter applies the preview. Esc cancels."
-            return "Reshape · sketch across the boundary twice, or use Snap to place two joins. Esc cancels."
+                return "Reshape · Enter apply · Esc cancel"
+            return "Reshape · sketch across the boundary twice · Esc cancel"
         return ""
 
     def tolerance(self) -> float:

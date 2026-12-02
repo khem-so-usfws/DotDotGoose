@@ -73,11 +73,8 @@ def test_edit_mode_is_shared_and_escape_keeps_tool(
             widget.reference_canvas if canvas is widget.canvas else widget.canvas
         )
         assert other.selected_external_annotation() is None
-        widget.workspace_feedback.refresh()
-        index: int = 0 if canvas is widget.canvas else 1
-        assert (
-            widget.workspace_feedback.selection_buttons[index].text() == "1 annotation"
-        )
+        window.workspace_controls.refresh()
+        assert window.statusBar().currentMessage().startswith("Select")
         qtbot.keyClick(view, QtCore.Qt.Key.Key_Escape)
         assert canvas.selected_external_annotation() is None
         assert view.interaction_mode is InteractionMode.SELECT
@@ -123,10 +120,11 @@ def test_sticky_drawing_and_unfinished_guard(window: MainWindow, qtbot: Any) -> 
     assert len(widget.canvas.external_annotations) == 1
     qtbot.mouseClick(reference.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=pos)
     assert len(reference.line_points) == 1
-    window.compare_action.setChecked(False)
+    # Closing views is blocked while a view holds an unfinished shape.
+    widget.image_workspace.set_count(1)
     assert widget.compare_enabled()
-    assert window.compare_action.isChecked()
     assert len(reference.line_points) == 1
+    assert "Unfinished shape in View 2" in window.statusBar().currentMessage()
     qtbot.keyClick(reference, QtCore.Qt.Key.Key_Escape)
     assert not reference.line_points
     assert reference.interaction_mode is InteractionMode.LINE
@@ -155,43 +153,40 @@ def test_sticky_drawing_and_unfinished_guard(window: MainWindow, qtbot: Any) -> 
 
 
 def test_layout_and_shared_display(window: MainWindow) -> None:
-    """Two header rows remain, with recovery and status outside the image area.
+    """Views use one header row; recovery and status sit outside the image area.
 
     Args:
         window: Visible main window.
     """
     widget: Any = window.centralWidget()
     for pane, _canvas in widget.workspace_feedback.panes:
-        assert pane.layout().count() == 3
-        assert pane.layout().itemAt(0).layout() is not None
-        assert pane.layout().itemAt(1).layout() is not None
-        assert pane.layout().itemAt(2).widget() is pane.graphics_view
-        assert pane.previous_button.parentWidget() is pane
-        assert pane.close_button.isHidden()
-        assert pane.make_current_button.isHidden()
-        assert "Reset view" in [
-            action.text() for action in pane.overflow_menu.actions()
-        ]
+        assert pane.layout().itemAt(pane.layout().count() - 1).widget() is (
+            pane.graphics_view
+        )
+        texts: list[str] = [action.text() for action in pane.overflow_menu.actions()]
+        assert "Reset view" not in texts
+        assert "Fit" in texts and "Close" in texts
+        assert not hasattr(pane, "make_current_button")
     feedback: Any = widget.workspace_feedback
-    assert widget.point_widget.isAncestorOf(feedback.recover_button)
+    assert window.panes.project.isAncestorOf(feedback.recover_button)
     assert feedback.save_label.parentWidget() is window.statusBar()
     assert widget.point_widget.checkBoxDisplayPoints.isHidden()
     assert widget.point_widget.checkBoxDisplayGrid.isHidden()
-    for name in ("Dots", "Grid"):
+    for name in ("Points", "Grid"):
         action: QtGui.QAction = window.workspace_controls.display_actions[name]
         action.setChecked(False)
         assert (
             not widget.canvas.show_points
-            if name == "Dots"
+            if name == "Points"
             else not widget.canvas.show_grid
         )
         assert (
             not widget.reference_canvas.show_points
-            if name == "Dots"
+            if name == "Points"
             else not widget.reference_canvas.show_grid
         )
     widget.point_widget.checkBoxDisplayPoints.setChecked(True)
-    assert window.workspace_controls.display_actions["Dots"].isChecked()
+    assert window.workspace_controls.display_actions["Points"].isChecked()
 
 
 def test_visibility_controls(window: MainWindow, qtbot: Any) -> None:
@@ -207,14 +202,13 @@ def test_visibility_controls(window: MainWindow, qtbot: Any) -> None:
     qtbot.wait(30)
     buttons: list[QtWidgets.QToolButton] = widget.workspace_layout.groups[0].buttons
     assert [button.text() for button in buttons] == [
-        "Left sidebar",
-        "Right sidebar",
-        "Panes",
+        "Left Panes",
+        "Right Panes",
+        "Views",
     ]
     areas: list[QtWidgets.QWidget] = [
-        widget.framePointWidget,
+        widget.point_widget.groupBoxClasses,
         widget.frameCustomField,
-        widget.compare_pane,
     ]
     for button, area in zip(buttons, areas):
         assert button.isChecked() and area.isVisible()

@@ -95,6 +95,8 @@ class ToolbarGroup(QtWidgets.QWidget):
         special_before: QtGui.QAction | None = None,
         special_options: tuple[QtGui.QAction, ...] = (),
         keep_special_visible: bool = False,
+        option_pipes: bool = True,
+        split_selector: bool = False,
     ) -> None:
         """Build presentations without hiding shared menu/shortcut actions.
 
@@ -107,6 +109,9 @@ class ToolbarGroup(QtWidgets.QWidget):
             special_before: Action that follows the split button when inline.
             special_options: Actions that fit inline or move into the split menu.
             keep_special_visible: Keep the split button beside the compact selector.
+            option_pipes: Set the split tool and its options apart with pipes.
+            split_selector: Collapse to a split button that repeats the active or
+                last-used tool, with the group's tools on its arrow.
         """
         super().__init__(bar)
         self.buttons: list[QtWidgets.QToolButton] = []
@@ -120,8 +125,17 @@ class ToolbarGroup(QtWidgets.QWidget):
         self.options_in_menu: bool = False
         self.option_separator: QtGui.QAction | None = None
         self.compact: bool = False
-        self.class_label: QtWidgets.QLabel | None = None
+        self.class_label: QtWidgets.QWidget | None = None
         self.class_slot: int = 1
+        self.option_pipes: bool = option_pipes
+        self.split_selector: bool = split_selector
+        # Tool actions the collapsed split button can repeat, in group order.
+        self.tool_actions: list[QtGui.QAction] = list(actions) + (
+            [special.defaultAction()] if special is not None else []
+        )
+        self.last_action: QtGui.QAction | None = (
+            self.tool_actions[0] if split_selector else None
+        )
         self.gaps: list[tuple[QtWidgets.QSpacerItem, int]] = []
         row: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -156,10 +170,15 @@ class ToolbarGroup(QtWidgets.QWidget):
             QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon
         )
         self.selector.setPopupMode(
-            QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup
+            QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup
+            if split_selector
+            else QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup
         )
         self.selector.setToolTip(f"{title}: open all controls in this group")
+        self.group_menu: QtWidgets.QMenu = menu
         self.selector.setMenu(menu)
+        if self.last_action is not None:
+            self.show_tool(self.last_action)
         if self.always_visible_button is None:
             row.addWidget(self.selector)
         else:
@@ -174,7 +193,7 @@ class ToolbarGroup(QtWidgets.QWidget):
         special: QtWidgets.QToolButton,
     ) -> None:
         """Place a split tool and any options in the expanded group row."""
-        if self.special_options:
+        if self.special_options and self.option_pipes:
             self.add_inline_pipe(row)
         row.addWidget(special)
         self.buttons.append(special)
@@ -193,7 +212,7 @@ class ToolbarGroup(QtWidgets.QWidget):
             button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
             self.option_buttons.append(button)
-        if self.special_options:
+        if self.special_options and self.option_pipes:
             self.add_inline_pipe(row)
 
     def add_inline_pipe(self, row: QtWidgets.QHBoxLayout) -> None:
@@ -204,6 +223,21 @@ class ToolbarGroup(QtWidgets.QWidget):
         pipe.setAccessibleName("Toolbar group separator")
         self.inline_pipes.append(pipe)
         row.addWidget(pipe)
+
+    def show_tool(self, action: QtGui.QAction) -> None:
+        """Make the collapsed split button repeat one of the group's tools.
+
+        Args:
+            action: Active or last-used tool in this group.
+        """
+        self.last_action = action
+        if self.selector.defaultAction() is not action:
+            self.selector.setDefaultAction(action)
+            # setDefaultAction adopts the action's own menu; keep the group's.
+            self.selector.setMenu(self.group_menu)
+        self.selector.setToolTip(
+            f"{action.toolTip() or action.text()} · arrow: other tools in this group"
+        )
 
     def set_options_in_menu(self, in_menu: bool) -> None:
         """Move optional inline controls into the split tool's menu."""
@@ -287,182 +321,6 @@ class ToolbarGroup(QtWidgets.QWidget):
         self.updateGeometry()
 
 
-class PaneOverflow(QtCore.QObject):
-    """Keep two pane-header rows usable and expose hidden controls in More."""
-
-    minimum_changed: QtCore.pyqtSignal = QtCore.pyqtSignal()
-
-    def __init__(self, pane: ComparePane, selection: QtWidgets.QToolButton) -> None:
-        """Attach width-based overflow to an existing pane.
-
-        Args:
-            pane: Current or Reference pane.
-            selection: Its dot/annotation selection menu button.
-        """
-        super().__init__(pane)
-        self.pane: ComparePane = pane
-        self.selection: QtWidgets.QToolButton = selection
-        self.queued: bool = False
-        self.enhance: QtWidgets.QPushButton = next(
-            button
-            for button in pane.findChildren(QtWidgets.QPushButton)
-            if button.text() == "Enhance"
-        )
-        self.proxies: dict[QtWidgets.QAbstractButton, QtGui.QAction] = {}
-        pane.overflow_menu.addSeparator()
-        for button, label in (
-            (pane.previous_button, "Previous image"),
-            (pane.next_button, "Next image"),
-            (pane.actual_size_button, "Actual size (1:1)"),
-            (pane.rotate_left_button, "Rotate 90° left"),
-            (pane.rotate_right_button, "Rotate 90° right"),
-            (self.enhance, "Enhance image…"),
-        ):
-            action: QtGui.QAction = pane.overflow_menu.addAction(label, button.click)
-            action.setVisible(False)
-            self.proxies[button] = action
-        self.selection_menu: QtWidgets.QMenu = pane.overflow_menu.addMenu("Selection")
-        self.selection_menu.aboutToShow.connect(self.populate_selection)
-        self.selection_menu.menuAction().setVisible(False)
-        pane.overflow_menu.aboutToShow.connect(self.sync_actions)
-        pane.image_combo.setMinimumWidth(
-            pane.fontMetrics().horizontalAdvance("00000000") + 22
-        )
-        pane.setMinimumWidth(
-            pane.label.sizeHint().width()
-            + pane.image_combo.minimumWidth()
-            + pane.overflow_button.sizeHint().width()
-            + 22
-        )
-        pane.installEventFilter(self)
-        self.schedule()
-
-    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
-        """Schedule relayout after pane size or font changes.
-
-        Args:
-            watched: Pane receiving the event.
-            event: Qt layout event.
-
-        Returns:
-            False so normal rendering continues.
-        """
-        if event.type() in {
-            QtCore.QEvent.Type.Resize,
-            QtCore.QEvent.Type.Show,
-            QtCore.QEvent.Type.FontChange,
-        }:
-            self.schedule()
-        return False
-
-    def schedule(self) -> None:
-        """Coalesce repeated resize events into one layout update."""
-        if not self.queued:
-            self.queued = True
-            QtCore.QTimer.singleShot(0, self.adapt)
-
-    def adapt(self) -> None:
-        """Move low-priority controls into More before they can be clipped."""
-        self.queued = False
-        if sip.isdeleted(self.pane):
-            return
-        pane: ComparePane = self.pane
-        pane.image_combo.setMinimumWidth(
-            pane.fontMetrics().horizontalAdvance("00000000") + 22
-        )
-        old_minimum: int = pane.minimumWidth()
-        pane.setMinimumWidth(
-            pane.label.sizeHint().width()
-            + pane.image_combo.minimumWidth()
-            + pane.overflow_button.sizeHint().width()
-            + 22
-        )
-        for button in (
-            pane.fit_button,
-            pane.actual_size_button,
-            pane.rotate_left_button,
-            pane.rotate_right_button,
-        ):
-            button.setFixedWidth(
-                button.fontMetrics().horizontalAdvance(button.text()) + 20
-            )
-            button.setFixedHeight(pane.image_combo.sizeHint().height())
-        for button in (pane.previous_button, pane.next_button):
-            button.setFixedWidth(
-                button.fontMetrics().horizontalAdvance(button.text()) + 18
-            )
-            button.setFixedHeight(pane.image_combo.sizeHint().height())
-        self.selection.setFixedWidth(
-            max(
-                self.selection.fontMetrics().horizontalAdvance("9999 dots"),
-                self.selection.fontMetrics().horizontalAdvance("99 annotations"),
-            )
-            + 26
-        )
-        if old_minimum != pane.minimumWidth():
-            self.minimum_changed.emit()
-        width: int = pane.contentsRect().width() - 8
-        row_one: int = (
-            pane.label.sizeHint().width()
-            + pane.image_combo.minimumWidth()
-            + pane.overflow_button.sizeHint().width()
-            + 16
-        )
-        navigation_width: int = (
-            pane.previous_button.width() + pane.next_button.width() + 8
-        )
-        show_navigation: bool = row_one + navigation_width <= width
-        pane.previous_button.setVisible(show_navigation)
-        pane.next_button.setVisible(show_navigation)
-        buttons: list[QtWidgets.QAbstractButton] = [
-            pane.fit_button,
-            pane.actual_size_button,
-            pane.rotate_left_button,
-            pane.rotate_right_button,
-            self.enhance,
-            self.selection,
-        ]
-        visible: set[QtWidgets.QAbstractButton] = set(buttons)
-        for group in (
-            (),
-            (pane.actual_size_button,),
-            (pane.rotate_left_button, pane.rotate_right_button),
-            (self.enhance,),
-            (self.selection,),
-        ):
-            visible.difference_update(group)
-            needed: int = sum(
-                (
-                    button.sizeHint().width()
-                    if button.maximumWidth() > 1000
-                    else button.maximumWidth()
-                )
-                for button in visible
-            ) + 4 * max(0, len(visible) - 1)
-            if needed <= width:
-                break
-        for button in buttons:
-            button.setVisible(button in visible)
-        self.sync_actions()
-
-    def sync_actions(self) -> None:
-        """Mirror button availability and the current selection-menu target."""
-        for button, action in self.proxies.items():
-            action.setVisible(button.isHidden())
-            action.setEnabled(button.isEnabled())
-        self.selection_menu.menuAction().setVisible(self.selection.isHidden())
-        self.selection_menu.menuAction().setEnabled(self.selection.isEnabled())
-        self.selection_menu.setTitle("Selection · " + self.selection.text())
-
-    def populate_selection(self) -> None:
-        """Populate overflow from the actual current-mode selection menu."""
-        self.selection_menu.clear()
-        menu: QtWidgets.QMenu | None = self.selection.menu()
-        if menu is not None:
-            menu.aboutToShow.emit()
-            self.selection_menu.addActions(menu.actions())
-
-
 class ResponsiveWorkspace(QtCore.QObject):
     """Bind image fields safely and organize responsive workspace controls."""
 
@@ -521,20 +379,14 @@ class ResponsiveWorkspace(QtCore.QObject):
                     QtWidgets.QSizePolicy.Policy.Expanding,
                     QtWidgets.QSizePolicy.Policy.Minimum,
                 )
-        self.pane_overflows: list[PaneOverflow] = [
-            PaneOverflow(pane, widget.workspace_feedback.selection_buttons[index])
-            for index, (pane, _canvas) in enumerate(widget.workspace_feedback.panes)
-        ]
-        for overflow in self.pane_overflows:
-            overflow.minimum_changed.connect(self.schedule)
-            pane: ComparePane = overflow.pane
-            for child in pane.findChildren(QtWidgets.QWidget):
-                if (
-                    child is not pane.graphics_view
-                    and not pane.graphics_view.isAncestorOf(child)
-                ):
-                    self.header_targets[child] = pane
-                    child.installEventFilter(self)
+        for pane, _canvas in widget.workspace_feedback.panes:
+            # A press on any header control activates that view first.
+            for child in pane.header_widgets() + pane.control_widgets():
+                self.header_targets[child] = pane
+                child.installEventFilter(self)
+            pane.image_combo.setMinimumWidth(
+                pane.fontMetrics().horizontalAdvance("00000000") + 22
+            )
         # Give the path explicit stretch rather than allowing the trailing
         # expanding spacer to take all its width.
         old_path: QtWidgets.QLabel = widget.labelWorkingDirectory
@@ -546,7 +398,7 @@ class ResponsiveWorkspace(QtCore.QObject):
         old_path.deleteLater()
         widget.labelWorkingDirectory = path_label
         directory_row.setStretch(directory_row.indexOf(path_label), 1)
-        self.class_indicator: QtWidgets.QLabel | None = None
+        self.tools_group: ToolbarGroup | None = None
         for _pane, canvas in widget.image_panes.values():
             canvas.image_about_to_change.connect(self.flush)
             canvas.image_loaded.connect(self.image_changed)
@@ -555,18 +407,12 @@ class ResponsiveWorkspace(QtCore.QObject):
         widget.compare_enabled_changed.connect(self.schedule)
         widget.compare_layout_changed.connect(self.schedule)
         widget.canvas.fields_updated.connect(self.load_fields)
-        widget.lineEditSurveyId.setToolTip(
-            "Project-wide survey ID; shared by all images and panes"
-        )
+        widget.lineEditSurveyId.setToolTip("Project survey ID")
         for label in widget.frameCustomField.findChildren(QtWidgets.QLabel):
             if label.text().strip() == "Survey Id":
                 label.setText("Project survey ID")
-        widget.pushButtonAddField.setToolTip(
-            "Add a project-wide custom field; its values are stored per image"
-        )
-        widget.pushButtonDeleteField.setToolTip(
-            "Remove a custom field and its values from the project"
-        )
+        widget.pushButtonAddField.setToolTip("Add Field")
+        widget.pushButtonDeleteField.setToolTip("Delete Field")
         self.bind_active()
 
     def compact_project_controls(self) -> None:
@@ -574,7 +420,7 @@ class ResponsiveWorkspace(QtCore.QObject):
         point_widget: PointWidget = self.widget.point_widget
         grid: QtWidgets.QGridLayout = point_widget.gridLayout_4
         export_menu: QtWidgets.QMenu = QtWidgets.QMenu(point_widget.pushButtonExport)
-        all_photos: QtWidgets.QMenu = QtWidgets.QMenu("All photos", export_menu)
+        all_photos: QtWidgets.QMenu = QtWidgets.QMenu("All images", export_menu)
         bulk_actions: list[tuple[QtGui.QAction, str]] = []
         for label, radio in (
             ("Counts", point_widget.radioButtonCounts),
@@ -587,7 +433,7 @@ class ResponsiveWorkspace(QtCore.QObject):
                 f"{label}…", lambda r=radio: self.export(r)
             )
             if radio is point_widget.radioButtonOverlay:
-                action.setToolTip("Export the active image with its dot overlay")
+                action.setToolTip("Active view's image with its points")
             else:
                 bulk_actions.append((action, label))
                 all_photos.addAction(
@@ -599,7 +445,7 @@ class ResponsiveWorkspace(QtCore.QObject):
             selected: bool = self.widget.canvas.photo_selection is not None
             for action, label in bulk_actions:
                 action.setText(
-                    f"{label} (selected photos)…" if selected else f"{label}…"
+                    f"{label} (selected images)…" if selected else f"{label}…"
                 )
             if selected and all_photos.menuAction() not in export_menu.actions():
                 export_menu.addMenu(all_photos)
@@ -638,12 +484,13 @@ class ResponsiveWorkspace(QtCore.QObject):
         if spacer is not None:
             grid.removeItem(spacer)
         grid.addWidget(project, 5, 0, 3, 3)
-        point_widget.pushButtonLoadPoints.setToolTip(
-            "Open an existing point/project file"
+        point_widget.pushButtonLoadPoints.setToolTip("Load Project")
+        point_widget.pushButtonImport.setToolTip("Import Classes and Fields")
+        point_widget.pushButtonSave.setToolTip("Save (Ctrl+S)")
+        point_widget.pushButtonReset.setToolTip(
+            "Reset: clear all points, classes, fields, and the Image Selection"
         )
-        point_widget.pushButtonImport.setToolTip(
-            "Import classes and custom fields from another point file"
-        )
+        self.project_frame: QtWidgets.QFrame = project
 
     def export(
         self, radio: QtWidgets.QRadioButton, *, all_photos: bool = False
@@ -705,22 +552,19 @@ class ResponsiveWorkspace(QtCore.QObject):
         self.sync_status()
 
     def refresh_metadata(self) -> None:
-        """Show coordinates, fields, and an explicit Current/Reference heading."""
-        reference: bool = self.bound_canvas is self.widget.reference_canvas
-        target: str = "Reference" if reference else "Current"
-        if self.widget.image_workspace is not None:
-            target = next(
-                (
-                    pane.label.text()
-                    for pane, canvas in self.widget.image_panes.values()
-                    if canvas is self.bound_canvas
-                ),
-                target,
-            )
-        self.widget.groupBoxImageData.setTitle(
-            "Image data — " + (target if self.image_name else "No image")
+        """Show coordinates and fields under a "View N · image" heading."""
+        target: str = next(
+            (
+                pane.label.text()
+                for pane, canvas in self.widget.image_panes.values()
+                if canvas is self.bound_canvas
+            ),
+            "View",
         )
-        self.widget.groupBoxImageData.setToolTip(self.image_name or "No image loaded")
+        self.widget.groupBoxImageData.setTitle(
+            f"{target} · {self.image_name}" if self.image_name else "No image"
+        )
+        self.widget.groupBoxImageData.setToolTip(self.image_name or "No image")
         self.widget.lineEditX.setEnabled(bool(self.image_name))
         self.widget.lineEditY.setEnabled(bool(self.image_name))
         self.widget.frameCustomFields.setEnabled(bool(self.image_name))
@@ -770,30 +614,44 @@ class ResponsiveWorkspace(QtCore.QObject):
         controls: WorkspaceControls,
         panels: QtWidgets.QToolBar,
     ) -> None:
-        """Attach compact toolbar presentations and stable status indicators.
+        """Lay out the toolbar groups: Layout, Display, Tools.
 
         Args:
             window: Owning application window.
             controls: Existing shared tool coordinator.
-            panels: Existing panels toolbar.
+            panels: Layout toolbar (Left Panes, Right Panes, Views).
         """
         self.window = window
         self.controls = controls
-        for bar in (panels, controls.tools_toolbar, controls.display_toolbar):
+        bars: tuple[QtWidgets.QToolBar, ...] = (
+            panels,
+            controls.display_toolbar,
+            controls.tools_toolbar,
+        )
+        for bar in bars:
             for action in list(bar.actions()):
                 bar.removeAction(action)
-        panels_group: ToolbarGroup = ToolbarGroup(
-            "Panels",
+        layout_group: ToolbarGroup = ToolbarGroup(
+            "Layout",
             panels,
-            [window.left_sidebar_action, window.right_sidebar_action],
-            controls.compare_button,
+            [window.left_panes_action, window.right_panes_action],
+            window.views_button,
             keep_special_visible=True,
         )
-        # Use the native checked appearance so Qt keeps the same button metrics
-        # in both states, including the space reserved for the Panes menu arrow.
-        for button in panels_group.buttons:
+        # Native checked appearance keeps button metrics stable in both states.
+        for button in layout_group.buttons:
             button.setAutoRaise(False)
-        controls.compare_button.menu().setTitle("Panes layout")
+        display_group: ToolbarGroup = ToolbarGroup(
+            "Display",
+            controls.display_toolbar,
+            list(controls.display_actions.values()),
+        )
+        for button in display_group.buttons:
+            if button.defaultAction().menu() is not None:
+                # Grid: the button toggles, its arrow opens the settings.
+                button.setPopupMode(
+                    QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup
+                )
         shape_button: QtWidgets.QToolButton = controls.shape_button
         shape_button.setMinimumWidth(
             shape_button.sizeHint().width()
@@ -803,8 +661,10 @@ class ResponsiveWorkspace(QtCore.QObject):
                 - shape_button.fontMetrics().horizontalAdvance("Edit Shape"),
             )
         )
-        tools_group: ToolbarGroup = ToolbarGroup(
-            "Tools",
+        # The tools read as in 1.9.4: Annotate | Edit | Count. Each group
+        # collapses on its own into a split button for its active or last tool.
+        annotate_group: ToolbarGroup = ToolbarGroup(
+            "Annotate",
             controls.tools_toolbar,
             [
                 controls.actions[mode]
@@ -813,54 +673,79 @@ class ResponsiveWorkspace(QtCore.QObject):
                     InteractionMode.TEXT_LABEL,
                     InteractionMode.LINE,
                     InteractionMode.POLYGON,
-                    InteractionMode.SELECT,
-                    InteractionMode.COUNT,
                 )
             ],
+            split_selector=True,
+        )
+        self.add_toolbar_pipe(controls.tools_toolbar)
+        edit_group: ToolbarGroup = ToolbarGroup(
+            "Edit",
+            controls.tools_toolbar,
+            [controls.actions[InteractionMode.SELECT]],
             special=shape_button,
-            subgroup_breaks={
-                controls.actions[InteractionMode.SELECT]: 8,
-                controls.actions[InteractionMode.COUNT]: 6,
-            },
-            special_before=controls.actions[InteractionMode.COUNT],
             special_options=(controls.snap_action, controls.trace_action),
+            option_pipes=False,
+            split_selector=True,
         )
-        tools_group.selector.setCheckable(True)
-        tools_group.selector.setChecked(True)
-        display_group: ToolbarGroup = ToolbarGroup(
-            "Display", controls.display_toolbar, list(controls.display_actions.values())
+        self.add_toolbar_pipe(controls.tools_toolbar)
+        count_group: ToolbarGroup = ToolbarGroup(
+            "Count",
+            controls.tools_toolbar,
+            [controls.actions[InteractionMode.COUNT]],
         )
-        window.insertToolBar(controls.tools_toolbar, controls.display_toolbar)
-        for bar in (panels, controls.display_toolbar):
-            pipe: QtWidgets.QLabel = QtWidgets.QLabel("|", bar)
-            pipe.setObjectName("toolbarGroupPipe")
-            pipe.setMargin(5)
-            pipe.setForegroundRole(QtGui.QPalette.ColorRole.Mid)
-            pipe.setAccessibleName("Toolbar group separator")
-            bar.addWidget(pipe)
-            self.toolbar_pipes.append(pipe)
-        self.groups = [panels_group, tools_group, display_group]
-        self.class_indicator = QtWidgets.QLabel(tools_group)
-        self.class_indicator.setObjectName("selectedClassIndicator")
-        self.class_indicator.setFixedWidth(170)
-        self.class_indicator.setMargin(4)
-        tools_group.class_label = self.class_indicator
-        tools_row: QtWidgets.QHBoxLayout = cast(
-            QtWidgets.QHBoxLayout, tools_group.layout()
+        # Re-add in reading order: Layout, Display, then the tool groups.
+        for bar in bars:
+            window.removeToolBar(bar)
+            window.addToolBar(bar)
+            bar.show()
+        for bar in bars[:-1]:
+            self.add_toolbar_pipe(bar)
+        self.groups = [
+            layout_group,
+            display_group,
+            annotate_group,
+            edit_group,
+            count_group,
+        ]
+        self.annotate_group: ToolbarGroup = annotate_group
+        self.edit_group: ToolbarGroup = edit_group
+        self.count_group: ToolbarGroup = count_group
+        # Count Points and its class list never collapse: counting is the main job.
+        self.tools_group = count_group
+        # The class picker sits right after Count Points, which it serves.
+        controls.class_combo.setParent(count_group)
+        count_group.class_label = controls.class_combo
+        count_row: QtWidgets.QHBoxLayout = cast(
+            QtWidgets.QHBoxLayout, count_group.layout()
         )
-        count_button: QtWidgets.QToolButton = next(
-            button
-            for button in tools_group.buttons
-            if button.defaultAction() is controls.actions[InteractionMode.COUNT]
-        )
-        tools_group.class_slot = tools_row.indexOf(count_button) + 1
-        tools_row.insertWidget(tools_group.class_slot, self.class_indicator)
+        count_group.class_slot = count_row.indexOf(count_group.buttons[0]) + 1
+        count_row.insertWidget(count_group.class_slot, controls.class_combo)
+        controls.class_combo.show()
         window.setMinimumSize(900, 540)
         window.installEventFilter(self)
-        window.left_sidebar_action.toggled.connect(self.schedule)
-        window.right_sidebar_action.toggled.connect(self.schedule)
         self.sync_status()
         self.schedule()
+
+    def add_toolbar_pipe(self, bar: QtWidgets.QToolBar) -> None:
+        """Append a "|" divider between toolbar groups.
+
+        Args:
+            bar: Toolbar receiving the divider after its current widgets.
+        """
+        pipe: QtWidgets.QLabel = QtWidgets.QLabel("|", bar)
+        pipe.setObjectName("toolbarGroupPipe")
+        pipe.setMargin(5)
+        pipe.setForegroundRole(QtGui.QPalette.ColorRole.Mid)
+        pipe.setAccessibleName("Toolbar group separator")
+        bar.addWidget(pipe)
+        self.toolbar_pipes.append(pipe)
+
+    def detach_sidebars(self) -> None:
+        """Leave only the views in the central splitter; panes become docks."""
+        for frame in (self.widget.framePointWidget, self.widget.frameCustomField):
+            if frame.parentWidget() is self.splitter:
+                frame.setParent(None)
+        self.sidebars_adjusted = True
 
     def sidebar_moved(self, position: int, index: int) -> None:
         """Keep user-chosen sidebar sizes after a splitter handle is dragged.
@@ -877,60 +762,34 @@ class ResponsiveWorkspace(QtCore.QObject):
         QtWidgets.QApplication.clipboard().setText(self.widget.canvas.directory)
 
     def sync_status(self) -> None:
-        """Keep the class beside its tool and the original folder row current."""
-        if self.class_indicator is None:
-            return
-        if self.window is not None:
-            self.widget.workspace_feedback.save_label.setFixedWidth(
-                self.widget.workspace_feedback.save_label.fontMetrics().horizontalAdvance(
-                    "Unsaved changes"
-                )
-                + 24
-            )
-            self.widget.workspace_feedback.save_label.setMaximumHeight(
-                self.window.statusBar().sizeHint().height()
-            )
-        name: str = self.widget.canvas.current_class_name or "Choose a class"
-        text: str = "Class: " + name
-        width: int = min(
-            170,
-            max(90, self.class_indicator.fontMetrics().horizontalAdvance(text) + 12),
-        )
-        if self.class_indicator.width() != width:
-            self.class_indicator.setFixedWidth(width)
-            self.schedule()
-        self.class_indicator.setText(
-            self.class_indicator.fontMetrics().elidedText(
-                text, QtCore.Qt.TextElideMode.ElideMiddle, width - 8
-            )
-        )
-        self.class_indicator.setToolTip("Selected counting class: " + name)
+        """Keep the folder path and the collapsed tool buttons current."""
         directory: str = self.widget.canvas.directory
         if self.widget.labelWorkingDirectory.text() != directory:
             self.widget.labelWorkingDirectory.setText(directory)
         self.widget.labelWorkingDirectory.setToolTip(directory)
+        if self.window is not None:
+            self.widget.workspace_feedback.save_label.setMaximumHeight(
+                self.window.statusBar().sizeHint().height()
+            )
         if self.groups and self.controls is not None:
             action: QtGui.QAction = self.controls.actions[self.controls.mode]
             if self.controls.active_shape_editor().tool is not None:
                 action = self.controls.shape_default
-            if self.groups[1].selector.text() != action.iconText():
-                self.groups[1].selector.setText(action.iconText())
-                self.schedule()
-            self.groups[1].selector.setIcon(action.icon())
-            self.groups[1].selector.setChecked(True)
-            self.groups[1].selector.setToolTip(action.toolTip())
-        for overflow in self.pane_overflows:
-            overflow.sync_actions()
+            # A collapsed group repeats its active tool, else its last-used one.
+            for group in (self.annotate_group, self.edit_group):
+                if action in group.tool_actions and group.last_action is not action:
+                    group.show_tool(action)
+                    self.schedule()
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
-        """Schedule adaptive toolbar presentation on window/font changes.
+        """Activate a view from its header and adapt the toolbar on resize.
 
         Args:
-            watched: Main window.
-            event: Qt layout event.
+            watched: Main window or a view header control.
+            event: Qt event.
 
         Returns:
-            False so normal window handling continues.
+            Whether the event was consumed.
         """
         if watched in self.header_targets and event.type() in {
             QtCore.QEvent.Type.MouseButtonPress,
@@ -958,64 +817,43 @@ class ResponsiveWorkspace(QtCore.QObject):
             QtCore.QTimer.singleShot(0, self.adapt)
 
     def adapt(self) -> None:
-        """Compact tool groups before controls can disappear off the window."""
+        """Compact toolbar groups before controls can disappear off the window."""
         self.queued = False
         if self.window is None or sip.isdeleted(self.window) or not self.groups:
             return
-        current: int = self.widget.current_pane.minimumWidth()
-        reference: int = self.widget.compare_pane.minimumWidth()
-        center: int = current
-        if self.widget.image_workspace is None and self.widget.compare_enabled():
-            center = (
-                current + reference + self.widget.compare_splitter.handleWidth()
-                if self.widget.compare_layout() == "1x2"
-                else max(current, reference)
-            )
+        center: int = 220
         if self.widget.image_workspace is not None:
             center = max(220, self.widget.image_workspace.host.minimumSizeHint().width())
         self.widget.frameCenter.setMinimumWidth(center)
-        sides: int = 0
-        for frame in (self.widget.framePointWidget, self.widget.frameCustomField):
-            minimum_width: int = max(180, frame.minimumSizeHint().width())
-            if frame is self.widget.frameCustomField:
-                minimum_width = max(
-                    minimum_width,
-                    frame.fontMetrics().horizontalAdvance("Image data — Reference")
-                    + 36,
-                )
-            frame.setMinimumWidth(minimum_width)
-            if not frame.isHidden():
-                sides += minimum_width
         widths: list[int] = [group.natural_width() for group in self.groups]
         pipes_width: int = sum(pipe.sizeHint().width() for pipe in self.toolbar_pipes)
         available: int = self.window.width() - 40 - pipes_width
-        compact: list[bool] = [False, False, False]
+        edit: int = self.groups.index(self.edit_group)
+        annotate: int = self.groups.index(self.annotate_group)
+        compact: list[bool] = [False] * len(self.groups)
+        # Snap and Trace move into Edit Shape's menu before anything collapses.
         options_in_menu: bool = sum(widths) > available
         if options_in_menu:
-            widths[1] = self.groups[1].natural_width(inline_options=False)
-        for index in (1, 2, 0):
+            widths[edit] = self.edit_group.natural_width(inline_options=False)
+        # Collapse Display, then Layout, Edit, and Annotate; Count never does.
+        for index in (1, 0, edit, annotate):
             if sum(widths) <= available:
                 break
             compact[index] = True
             widths[index] = self.groups[index].compact_width()
-        self.groups[1].set_options_in_menu(options_in_menu)
+        self.edit_group.set_options_in_menu(options_in_menu)
         for index, group in enumerate(self.groups):
             group.set_compact(compact[index])
         minimum: int = (
-            sum(group.compact_width() for group in self.groups) + 48 + pipes_width
+            sum(
+                (
+                    group.natural_width(inline_options=False)
+                    if group is self.count_group
+                    else group.compact_width()
+                )
+                for group in self.groups
+            )
+            + 48
+            + pipes_width
         )
-        self.window.setMinimumWidth(max(900, minimum, sides + center + 40))
-        if self.window.isVisible() and not self.sidebars_adjusted:
-            available_space: int = (
-                self.splitter.width() - 2 * self.splitter.handleWidth()
-            )
-            left: int = 425 if not self.widget.framePointWidget.isHidden() else 0
-            remainder: int = max(0, available_space - left)
-            right: int = (
-                round(remainder / 4)
-                if not self.widget.frameCustomField.isHidden()
-                else 0
-            )
-            self.splitter.setSizes([left, remainder - right, right])
-        for overflow in self.pane_overflows:
-            overflow.schedule()
+        self.window.setMinimumWidth(max(900, minimum, center + 40))

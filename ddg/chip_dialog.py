@@ -78,7 +78,14 @@ class ChipDialog(QtWidgets.QDialog, CLASS_DIALOG):
         directory = QtWidgets.QFileDialog.getExistingDirectory(self, self.tr('Select Directory'), self.directory, QtWidgets.QFileDialog.Option.ShowDirsOnly)
         if directory != '':
             if len(os.listdir(directory)) != 0:
-                QtWidgets.QMessageBox.warning(self, self.tr('Target Directory'), self.tr('The target directory contains data, please select an empty directory for exporting.'))
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    self.tr("Target Directory"),
+                    self.tr(
+                        "The target directory is not empty. "
+                        "Choose an empty directory for the export."
+                    ),
+                )
             else:
                 file_type = '.png'
                 if self.radioButtonJpeg.isChecked():

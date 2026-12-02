@@ -76,7 +76,7 @@ def _validated_name(name: Any) -> str:
         or name in {".", ".."}
         or any(character in name for character in "/\\:\x00")
     ):
-        raise ValueError("Selected photos must use original image filenames.")
+        raise ValueError("Selected images must use original image filenames.")
     return name
 
 
@@ -94,9 +94,9 @@ def _validated_names(values: Iterable[Any]) -> tuple[str, ...]:
     """
     names: list[str] = [_validated_name(value) for value in values]
     if not names:
-        raise ValueError("The JSON file does not select any photos.")
+        raise ValueError("The JSON file does not select any images.")
     if len(set(names)) != len(names):
-        raise ValueError("The JSON file selects the same photo more than once.")
+        raise ValueError("The JSON file selects the same image more than once.")
     return tuple(sorted(names))
 
 
@@ -147,10 +147,10 @@ def read_photo_selection(path: Path) -> PhotoSelection:
         raise ValueError("Choose a selection-plan.json or tier2-selection.json file.")
     version: Any = document.get("schema_version", 1)
     if type(version) is not int or version != 1:
-        raise ValueError("This photo selection uses an unsupported schema version.")
+        raise ValueError("This image selection uses an unsupported schema version.")
     photos: Any = document.get("photos")
     if not isinstance(photos, list):
-        raise ValueError("The selection JSON has no photo list.")
+        raise ValueError("The selection JSON has no image list.")
 
     selected: list[Any]
     description: str
@@ -160,7 +160,7 @@ def read_photo_selection(path: Path) -> PhotoSelection:
         if not isinstance(indices, list) or any(
             type(index) is not int or not 0 <= index < len(photos) for index in indices
         ):
-            raise ValueError("The counting set contains an invalid photo index.")
+            raise ValueError("The counting set contains an invalid image index.")
         selected = [photos[index] for index in indices]
         if document.get("source_application") == SOURCE_APPLICATION:
             description = EDITED_DESCRIPTION
@@ -177,11 +177,11 @@ def read_photo_selection(path: Path) -> PhotoSelection:
             or any(type(index) is not int or index < 0 for index in indices)
             or len(set(indices)) != len(indices)
         ):
-            raise ValueError("The refinement selection has invalid photo indices.")
+            raise ValueError("The refinement selection has invalid image indices.")
         # The Tier 2 indices refer to the original Tier 1 plan. This snapshot
         # already contains exactly the checked photo records in its own list.
         selected = photos
-        description = "Tier 2 checked photos"
+        description = "Tier 2 checked images"
     else:
         raise ValueError("Choose a selection-plan.json or tier2-selection.json file.")
 
@@ -306,7 +306,7 @@ def build_selection_document(
     missing: list[str] = [name for name in selection.names if name not in position]
     if missing:
         raise ValueError(
-            "Selected photos are missing from this project:\n" + "\n".join(missing)
+            "Selected images are missing from this project:\n" + "\n".join(missing)
         )
     stamp: str = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     original: PhotoSelection | None = selection.original
@@ -425,7 +425,7 @@ def selection_from_project(record: Any) -> PhotoSelection:
         ValueError: If the record is malformed.
     """
     if not isinstance(record, dict) or not isinstance(record.get("names"), list):
-        raise ValueError("The saved photo selection is invalid.")
+        raise ValueError("The saved image selection is invalid.")
     source: Any = record.get("source")
     description: Any = record.get("description")
     baseline: Any = record.get("baseline")

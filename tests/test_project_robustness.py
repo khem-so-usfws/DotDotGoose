@@ -163,7 +163,7 @@ def test_import_metadata_keeps_classes_with_dots(
     assert canvas.classes == ["Murre", "OTHER"]
     assert canvas.colors["Murre"] == QtGui.QColor(1, 2, 3)
     assert canvas.colors["OTHER"] == QtGui.QColor("red")
-    assert messages == ["Kept classes with existing dots: OTHER"]
+    assert messages == ["Kept classes with existing points: OTHER"]
 
 
 def test_exports_use_filename_order(

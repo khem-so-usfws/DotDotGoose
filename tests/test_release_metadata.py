@@ -10,9 +10,9 @@ from ddg import __version__
 from ddg.about_dialog import AboutDialog
 
 
-def test_release_version_is_1_9_4() -> None:
-    """The application advertises version 1.9.4."""
-    assert __version__ == "1.9.4"
+def test_release_version_is_1_9_5() -> None:
+    """The application advertises version 1.9.5."""
+    assert __version__ == "1.9.5"
 
 
 def test_about_dialog_lists_khem_so_as_contributor(qtbot: Any) -> None:

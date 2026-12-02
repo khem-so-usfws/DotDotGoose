@@ -34,9 +34,9 @@ class AnnotationSymbologyDialog(QtWidgets.QDialog):
         form.addWidget(QtWidgets.QLabel(self.tr("Weight (px)")), 0, 2)
 
         rows: list[tuple[AnnotationShape, str]] = [
-            (AnnotationShape.POINT, self.tr("Landmark point")),
-            (AnnotationShape.LINE, self.tr("Cutline")),
-            (AnnotationShape.POLYGON, self.tr("Count region")),
+            (AnnotationShape.POINT, self.tr("Landmarks")),
+            (AnnotationShape.LINE, self.tr("Lines")),
+            (AnnotationShape.POLYGON, self.tr("Polygons")),
         ]
         for row_index, (shape_type, label) in enumerate(rows, start=1):
             style: AnnotationStyle = load_annotation_style(shape_type)

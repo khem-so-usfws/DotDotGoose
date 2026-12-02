@@ -38,7 +38,7 @@ def test_text_label_in_floating_pane(
     workspace: ImageWorkspace | None = widget.image_workspace
     assert workspace is not None
     workspace.set_count(3)
-    workspace.float_actions["pane3"].trigger()
+    workspace.toggle_float("pane3")
     widget.load_pane_image("pane3", "a.png")
     canvas: Canvas = widget.image_panes["pane3"][1]
     view: CentralGraphicsView = widget.image_panes["pane3"][0].graphics_view
@@ -131,13 +131,8 @@ def test_text_labels_have_independent_visibility(window: MainWindow) -> None:
         window: Initialized workspace with two open images.
     """
     widget: CentralWidget = cast(CentralWidget, window.centralWidget())
-    annotations_menu: QtWidgets.QMenu = next(
-        menu
-        for menu in window.menuBar().findChildren(QtWidgets.QMenu)
-        if menu.title() == "Annotations"
-    )
     actions: dict[str, QtGui.QAction] = {
-        action.text(): action for action in annotations_menu.actions()
+        action.text(): action for action in window.annotation_type_actions
     }
     canvases: tuple[Canvas, Canvas] = (widget.canvas, widget.reference_canvas)
     for canvas in canvases:
@@ -145,7 +140,7 @@ def test_text_labels_have_independent_visibility(window: MainWindow) -> None:
         canvas.add_text_label_annotation(QtCore.QPointF(600, 400), "Boundary")
         canvas.select_external_annotation(1)
 
-    actions["Show Text Labels"].trigger()
+    actions["Text Labels"].trigger()
     for canvas in canvases:
         assert {item.data(1) for item in canvas.external_annotation_items} == {0}
         assert canvas.selected_external_annotation() is None
@@ -153,12 +148,15 @@ def test_text_labels_have_independent_visibility(window: MainWindow) -> None:
     display: QtGui.QAction = window.workspace_controls.display_actions["Annotations"]
     display.trigger()
     assert all(not canvas.external_annotation_items for canvas in canvases)
+    # Per-type choices are grayed while all annotations are hidden.
+    assert not any(action.isEnabled() for action in actions.values())
     display.trigger()
+    assert all(action.isEnabled() for action in actions.values())
     for canvas in canvases:
         assert {item.data(1) for item in canvas.external_annotation_items} == {0}
 
-    actions["Show Point Annotations"].trigger()
-    actions["Show Text Labels"].trigger()
+    actions["Landmarks"].trigger()
+    actions["Text Labels"].trigger()
     for canvas in canvases:
         assert {item.data(1) for item in canvas.external_annotation_items} == {1}
 

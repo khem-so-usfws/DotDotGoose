@@ -6,9 +6,12 @@ import hashlib
 import json
 from bisect import bisect_left
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from PyQt6 import QtCore, QtGui, QtWidgets, sip
+
+from .compare_pane import unfinished_notice
+from .workspace_panes import DockTitleBar
 
 if TYPE_CHECKING:
     from .canvas import Canvas, HistoryEvent
@@ -43,6 +46,20 @@ def nearest_photo(photo: str | None, names: list[str], used: set[str]) -> str | 
             return candidate
     # A small selection can be shared by several open panes.
     return (after + before)[0]
+
+
+def arrangement(name: str) -> str:
+    """Normalize a saved view arrangement name.
+
+    Args:
+        name: Saved value, including the 1.9.4 ``1x2`` and ``2x1`` names.
+
+    Returns:
+        ``row``, ``column``, or ``grid``.
+    """
+    legacy: dict[str, str] = {"1x2": "grid", "2x1": "column"}
+    name = legacy.get(name, name)
+    return name if name in {"row", "column", "grid"} else "grid"
 
 
 class SavedWorkspace(TypedDict):
@@ -80,58 +97,24 @@ class ImageDock(QtWidgets.QDockWidget):
             | self.DockWidgetFeature.DockWidgetFloatable
         )
         # A Qt title bar keeps the redocking gesture available in floating windows.
-        header: QtWidgets.QWidget = QtWidgets.QWidget(self)
-        row: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout(header)
-        row.setContentsMargins(6, 2, 2, 2)
-        row.setSpacing(3)
-        self.caption: QtWidgets.QLabel = QtWidgets.QLabel(title, header)
-        self.caption.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Ignored,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
-        self.caption.setAttribute(
-            QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents
-        )
-        row.addWidget(self.caption, 1)
-        self.float_button: QtWidgets.QToolButton = QtWidgets.QToolButton(header)
-        self.float_button.setAutoRaise(True)
-        self.float_button.clicked.connect(lambda: workspace.toggle_float(name))
-        row.addWidget(self.float_button)
-        close: QtWidgets.QToolButton = QtWidgets.QToolButton(header)
-        close.setAutoRaise(True)
-        close.setIcon(
-            self.style().standardIcon(
-                QtWidgets.QStyle.StandardPixmap.SP_TitleBarCloseButton
-            )
-        )
-        close.setToolTip("Close pane")
-        close.setAccessibleName("Close pane")
-        close.clicked.connect(self.close)
-        row.addWidget(close)
+        # Drag floats or docks; double-click toggles. No Float button is needed.
+        header: DockTitleBar = DockTitleBar(self, "Close view", follow_title=False)
         self.setTitleBarWidget(header)
-        self.windowTitleChanged.connect(self.caption.setText)
+        self.header: DockTitleBar = header
+        self.caption: QtWidgets.QLabel = header.caption
+        # The caption stays "View N"; the picker inside the view shows the photo.
         self.windowTitleChanged.connect(header.setToolTip)
-        self.topLevelChanged.connect(self.update_float_button)
-        self.update_float_button(False)
 
-    def update_float_button(self, floating: bool) -> None:
-        """Reflect the available docking action in the title bar.
+    def adopt_header(self, pane: ComparePane) -> None:
+        """Let the title bar name the view, leaving the title row free to drag.
 
         Args:
-            floating: Whether the pane is in its own window.
+            pane: View shown in this dock.
         """
-        pixmap: QtWidgets.QStyle.StandardPixmap = (
-            QtWidgets.QStyle.StandardPixmap.SP_TitleBarNormalButton
-            if floating
-            else QtWidgets.QStyle.StandardPixmap.SP_TitleBarMaxButton
-        )
-        self.float_button.setIcon(self.style().standardIcon(pixmap))
-        label: str = "Dock pane" if floating else "Float pane"
-        self.float_button.setToolTip(label)
-        self.float_button.setAccessibleName(label)
+        pane.label.hide()
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
-        """Activate the pane when its native header is pressed.
+        """Activate the view when its native header is pressed.
 
         Args:
             event: Mouse press received by the dock.
@@ -158,7 +141,7 @@ class ImageDock(QtWidgets.QDockWidget):
 
 
 class ImageWorkspace(QtCore.QObject):
-    """Manage four peer views within a docking area between the sidebars."""
+    """Manage four peer views within a docking area between the side panes."""
 
     def __init__(self, widget: CentralWidget) -> None:
         """Install the dock host and its per-pane controls.
@@ -177,20 +160,22 @@ class ImageWorkspace(QtCore.QObject):
         layout.replaceWidget(widget.compare_splitter, self.host)
         widget.compare_splitter.hide()
         self.host.show()
+        self.settings: QtCore.QSettings = QtCore.QSettings("AMNH", "DotDotGoose")
         self.docks: dict[str, ImageDock] = {}
-        self.float_actions: dict[str, QtGui.QAction] = {}
         self.opened: set[str] = {"current"}
         self.last_setup: set[str] = {"current", "reference"}
         self.reopen_docked: set[str] = set()
         self.photos: dict[str, str] = {}
         self.directory: str = ""
-        self.orientation: str = widget.compare_layout()
-        self.settings: QtCore.QSettings = QtCore.QSettings("AMNH", "DotDotGoose")
+        self.orientation: str = arrangement(
+            str(self.settings.value("views/arrangement", "grid"))
+        )
         self.shutting_down: bool = False
         self.has_arranged: bool = False
+        self.views_menus: list[QtWidgets.QMenu] = []
 
         for number, (name, (pane, canvas)) in enumerate(widget.image_panes.items(), 1):
-            title: str = f"Pane {number}"
+            title: str = f"View {number}"
             dock: ImageDock = ImageDock(self, name, title)
             self.docks[name] = dock
             pane.label.setText(title)
@@ -201,17 +186,12 @@ class ImageWorkspace(QtCore.QObject):
                 QtWidgets.QGraphicsView.ViewportAnchor.AnchorViewCenter
             )
             dock.setWidget(pane)
+            dock.adopt_header(pane)
             self.host.addDockWidget(QtCore.Qt.DockWidgetArea.TopDockWidgetArea, dock)
             pane.show()
             dock.setVisible(name in self.opened)
-            # The common header already has More. Keep the menu usable off the main monitor.
-            pane.overflow_menu.clear()
-            action: QtGui.QAction = pane.overflow_menu.addAction("Float pane")
-            action.triggered.connect(
-                lambda _checked=False, key=name: self.toggle_float(key)
-            )
-            self.float_actions[name] = action
-            pane.overflow_menu.addAction("Close pane", dock.close)
+            # More keeps Close usable when the title bar is off-screen.
+            pane.overflow_menu.addAction("Close", dock.close)
             dock.topLevelChanged.connect(
                 lambda floating, key=name: self.floating_changed(key, floating)
             )
@@ -220,33 +200,10 @@ class ImageWorkspace(QtCore.QObject):
                     key, directory, photo
                 )
             )
-            self.attach_shortcuts(dock, pane)
 
     def connect_project(self) -> None:
         """Start observing folder changes after the shared controls exist."""
         self.widget.canvas.directory_set.connect(self.folder_changed)
-
-    def attach_shortcuts(self, dock: ImageDock, pane: ComparePane) -> None:
-        """Route shortcuts within the floating window to the shared project.
-
-        Args:
-            dock: Floating window that receives the shortcuts.
-            pane: Pane whose image should advance or go back.
-        """
-        callbacks: dict[str, Callable[[], object]] = {
-            "Ctrl+S": self.widget.canvas.quick_save,
-            "Ctrl+Z": self.widget.undo_global_history,
-            "Ctrl+Y": self.widget.redo_global_history,
-            "Up": pane.previous_image,
-            "Down": pane.next_image,
-            "W": pane.previous_image,
-            "S": pane.next_image,
-        }
-        for key, callback in callbacks.items():
-            shortcut: QtGui.QShortcut = QtGui.QShortcut(QtGui.QKeySequence(key), dock)
-            shortcut.setEnabled(False)
-            shortcut.activated.connect(callback)
-            dock.topLevelChanged.connect(shortcut.setEnabled)
 
     def can_switch(self, target: str | None = None) -> bool:
         """Block changes that would leave another pane's unfinished shape.
@@ -261,10 +218,7 @@ class ImageWorkspace(QtCore.QObject):
             view: CentralGraphicsView = pane.graphics_view
             if name != target and view.has_annotation_draft():
                 feedback = self.widget.workspace_feedback
-                feedback.notice = (
-                    f"Unfinished shape in {pane.label.text()}. "
-                    "Press Enter there to finish or Esc to cancel."
-                )
+                feedback.notice = unfinished_notice(pane.label.text())
                 feedback.refresh()
                 return False
         return True
@@ -294,13 +248,12 @@ class ImageWorkspace(QtCore.QObject):
                 dock.raise_()
 
     def floating_changed(self, name: str, floating: bool) -> None:
-        """Update the explicit docking command after a drag or menu action.
+        """Refresh the view title after a drag or double-click floats or docks it.
 
         Args:
             name: Pane that moved.
             floating: Whether the pane is now floating.
         """
-        self.float_actions[name].setText("Dock pane" if floating else "Float pane")
         self.update_title(name, self.photos.get(name, ""))
 
     def close_pane(self, name: str) -> bool:
@@ -466,18 +419,22 @@ class ImageWorkspace(QtCore.QObject):
         self.widget.compare_enabled_changed.emit(len(self.opened) > 1)
 
     def set_layout(self, orientation: str) -> None:
-        """Apply a layout to the docked panes, leaving floating panes in place.
+        """Arrange the docked views as a row, a column, or a grid.
+
+        Floating views keep their positions.
 
         Args:
-            orientation: Side-by-side or stacked preference.
+            orientation: ``row``, ``column``, or ``grid`` (legacy ``1x2`` and
+                ``2x1`` map to grid and column).
         """
-        self.orientation = orientation
+        self.orientation = arrangement(orientation)
+        self.settings.setValue("views/arrangement", self.orientation)
         if self.opened:
             self.arrange()
-        self.widget.compare_layout_changed.emit(orientation)
+        self.widget.compare_layout_changed.emit(self.orientation)
 
     def arrange(self) -> None:
-        """Arrange docked panes as a row, column, one plus two, or two by two."""
+        """Arrange docked views in the chosen row, column, or grid layout."""
         docked: list[ImageDock] = [
             dock
             for name, dock in self.docks.items()
@@ -491,13 +448,24 @@ class ImageWorkspace(QtCore.QObject):
         for dock in docked:
             self.host.removeDockWidget(dock)
         self.host.addDockWidget(QtCore.Qt.DockWidgetArea.TopDockWidgetArea, docked[0])
-        direction = (
-            vertical if len(docked) == 2 and self.orientation == "2x1" else horizontal
-        )
-        self.host.splitDockWidget(docked[0], docked[1], direction)
+        if self.orientation in {"row", "column"} or len(docked) == 2:
+            # A two-view grid is a row; rows and columns split in sequence.
+            direction = vertical if self.orientation == "column" else horizontal
+            for previous, dock in zip(docked, docked[1:]):
+                self.host.splitDockWidget(previous, dock, direction)
+            for dock in docked:
+                dock.show()
+            span: int = (
+                self.host.height() if direction == vertical else self.host.width()
+            )
+            size: int = max(110 if direction == vertical else 220, span // len(docked))
+            self.host.resizeDocks(docked, [size] * len(docked), direction)
+            return
+        # Grid: one plus two for three views, two by two for four.
+        self.host.splitDockWidget(docked[0], docked[1], horizontal)
         if len(docked) == 3:
             self.host.splitDockWidget(docked[1], docked[2], vertical)
-        elif len(docked) == 4:
+        else:
             self.host.splitDockWidget(docked[0], docked[2], vertical)
             self.host.splitDockWidget(docked[1], docked[3], vertical)
         for dock in docked:
@@ -505,17 +473,64 @@ class ImageWorkspace(QtCore.QObject):
         half_height: int = max(110, self.host.height() // 2)
         if len(docked) == 3:
             self.host.resizeDocks(docked[1:], [half_height, half_height], vertical)
-        elif len(docked) == 4:
+        else:
             self.host.resizeDocks(
                 [docked[0], docked[2]], [half_height, half_height], vertical
             )
             self.host.resizeDocks(
                 [docked[1], docked[3]], [half_height, half_height], vertical
             )
-        half: int = (
-            half_height if direction == vertical else max(220, self.host.width() // 2)
-        )
-        self.host.resizeDocks(docked[:2], [half, half], direction)
+        half: int = max(220, self.host.width() // 2)
+        self.host.resizeDocks(docked[:2], [half, half], horizontal)
+
+    def build_views_menu(self, parent: QtWidgets.QWidget) -> QtWidgets.QMenu:
+        """Build the one Views menu shared by the toolbar and View menu.
+
+        Args:
+            parent: Owner of the menu.
+
+        Returns:
+            Menu with view counts, Arrange, and Reopen.
+        """
+        menu: QtWidgets.QMenu = QtWidgets.QMenu("Views", parent)
+        count_group: QtGui.QActionGroup = QtGui.QActionGroup(menu)
+        for count in range(1, len(self.docks) + 1):
+            action: QtGui.QAction = menu.addAction(
+                "1 View" if count == 1 else f"{count} Views"
+            )
+            action.setCheckable(True)
+            count_group.addAction(action)
+            action.triggered.connect(
+                lambda _checked=False, total=count: self.set_count(total)
+            )
+        menu.addSeparator()
+        arrange: QtWidgets.QMenu = menu.addMenu("Arrange")
+        arrange_group: QtGui.QActionGroup = QtGui.QActionGroup(arrange)
+        for key, label in (("row", "Row"), ("column", "Column"), ("grid", "Grid")):
+            action = arrange.addAction(label)
+            action.setCheckable(True)
+            action.setData(key)
+            arrange_group.addAction(action)
+            action.triggered.connect(
+                lambda _checked=False, mode=key: self.set_layout(mode)
+            )
+        reopen: QtWidgets.QMenu = menu.addMenu("Reopen")
+        for name, dock in self.docks.items():
+            action = reopen.addAction(dock.windowTitle())
+            action.setData(name)
+            action.triggered.connect(lambda _checked=False, key=name: self.reopen(key))
+
+        def sync() -> None:
+            """Check the open count and arrangement; label closed views."""
+            self.update_count_menu(count_group)
+            for item in arrange_group.actions():
+                item.setChecked(item.data() == self.orientation)
+            self.update_reopen_menu(reopen)
+            reopen.setEnabled(any(item.isEnabled() for item in reopen.actions()))
+
+        menu.aboutToShow.connect(sync)
+        self.views_menus.append(menu)
+        return menu
 
     def refresh_images(self) -> None:
         """Give every pane the same independent, filename-ordered picker."""
@@ -739,7 +754,7 @@ class ImageWorkspace(QtCore.QObject):
             return
         self.photos.update(data["photos"])
         self.reopen_docked = set(data["reopen_docked"]) & self.docks.keys()
-        self.orientation = data["orientation"]
+        self.orientation = arrangement(data["orientation"])
         feedback = self.widget.workspace_feedback
         directory: Path = Path(self.directory)
         for name, (pane, canvas) in self.widget.image_panes.items():
@@ -753,7 +768,8 @@ class ImageWorkspace(QtCore.QObject):
                     state[8],
                 )
             for photo, values in data["enhancements"].get(name, {}).items():
-                canvas.enhancements[str(directory / photo)] = tuple(values)
+                key: str = canvas.enhancement_key(str(directory / photo))
+                canvas.enhancements[key] = tuple(values)
         primary: str = self.photos["current"]
         if primary in self.widget.canvas.points and (directory / primary).is_file():
             self.widget.load_current_image(primary)

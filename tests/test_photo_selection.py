@@ -50,14 +50,14 @@ def test_companion_selection_formats(tmp_path: Path) -> None:
     )
     assert read_photo_selection(plan).names == ("a.png", "d.png")
     assert read_photo_selection(checked).names == ("b.png", "c.png")
-    assert read_photo_selection(checked).description == "Tier 2 checked photos"
+    assert read_photo_selection(checked).description == "Tier 2 checked images"
 
 
 @pytest.mark.parametrize("index", [-1, True, 1])
 def test_reject_invalid_plan_index(tmp_path: Path, index: int) -> None:
     """An invalid or Boolean index must never become a different photo."""
     plan: Path = write_selection(tmp_path / "selection-plan.json", ["a.png"], [index])
-    with pytest.raises(ValueError, match="invalid photo index"):
+    with pytest.raises(ValueError, match="invalid image index"):
         read_photo_selection(plan)
 
 
@@ -82,11 +82,12 @@ def test_filter_pickers_sidebar_and_navigation(
     monkeypatch.setattr(
         QtWidgets.QFileDialog, "getOpenFileName", lambda *_: (str(path), "*.json")
     )
-    window.load_photo_selection()
+    # Load… lives in the Image Selection pane; File no longer has a submenu.
+    assert window.photo_selection_editor.load_button.isEnabled()
+    window.photo_selection_editor.load_button.click()
     qtbot.waitUntil(lambda: window.photo_selection_label.isVisible())
 
-    assert window.photo_selection_label.text() == "Selected photos · 2 of 4"
-    assert window.show_all_photos_action.isEnabled()
+    assert window.photo_selection_label.text() == "2 of 4 images selected"
     assert workspace.docks["reference"].isFloating()
     assert widget.reference_canvas.current_image_name == "b.png"
     for pane, canvas in widget.image_panes.values():
@@ -109,9 +110,9 @@ def test_filter_pickers_sidebar_and_navigation(
     assert widget.canvas.current_image_name == original
 
     # Clearing the filter restores all picker choices without switching photos.
-    window.show_all_photos_action.trigger()
+    widget.apply_photo_selection(None)
     assert widget.canvas.photo_selection is None
-    assert not window.photo_selection_label.isVisible()
+    assert window.photo_selection_label.text() == "4 of 4 images selected"
     assert widget.current_pane.image_combo.count() == 4
     assert model.rowCount() == 4
     assert widget.reference_canvas.current_image_name == "b.png"
@@ -176,8 +177,8 @@ def test_export_scope_and_full_project_save(
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", choose_csv)
     export_menu: QtWidgets.QMenu = widget.point_widget.pushButtonExport.menu()
     counts, points, chips, overlay, all_photos = export_menu.actions()
-    assert counts.text() == "Counts (selected photos)…"
-    assert all_photos.text() == "All photos"
+    assert counts.text() == "Counts (selected images)…"
+    assert all_photos.text() == "All images"
 
     counts.trigger()
     assert output[-1].name == "counts-selected.csv"

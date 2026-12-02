@@ -68,6 +68,42 @@ def apply_selection_state(canvas: Canvas, event: HistoryEvent, index: int) -> bo
     return True
 
 
+def ask_offset(parent: QtWidgets.QWidget) -> QtCore.QPointF | None:
+    """Ask for an X and Y offset in one dialog.
+
+    Args:
+        parent: Dialog owner.
+
+    Returns:
+        The offset in source pixels, or None when cancelled or zero.
+    """
+    dialog: QtWidgets.QDialog = QtWidgets.QDialog(parent)
+    dialog.setWindowTitle("Move by Offset")
+    form: QtWidgets.QFormLayout = QtWidgets.QFormLayout(dialog)
+    fields: list[QtWidgets.QDoubleSpinBox] = []
+    for label in ("X (pixels)", "Y (pixels)"):
+        field: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(dialog)
+        field.setRange(-1000000, 1000000)
+        field.setDecimals(1)
+        form.addRow(label, field)
+        fields.append(field)
+    buttons: QtWidgets.QDialogButtonBox = QtWidgets.QDialogButtonBox(
+        QtWidgets.QDialogButtonBox.StandardButton.Ok
+        | QtWidgets.QDialogButtonBox.StandardButton.Cancel,
+        dialog,
+    )
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    form.addRow(buttons)
+    fields[0].selectAll()
+    accepted: bool = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+    offset: QtCore.QPointF = QtCore.QPointF(fields[0].value(), fields[1].value())
+    dialog.deleteLater()
+    if not accepted or offset.isNull():
+        return None
+    return offset
+
+
 @dataclass
 class Target:
     """A screen-distance hit on a dot or annotation."""
@@ -87,21 +123,18 @@ class SelectionEditor(QtCore.QObject):
         controls: WorkspaceControls,
         view: CentralGraphicsView,
         canvas: Canvas,
-        dot_menu: QtWidgets.QMenu,
     ) -> None:
-        """Install selection gestures on one pane, retaining C/Z/X navigation.
+        """Install selection gestures on one view, retaining C/Z/X navigation.
 
         Args:
             controls: Shared workspace tools.
             view: Target graphics view.
             canvas: Owning scene.
-            dot_menu: Existing selection menu for Count dots.
         """
         super().__init__(view)
         self.controls: WorkspaceControls = controls
         self.view: CentralGraphicsView = view
         self.canvas: Canvas = canvas
-        self.dot_menu: QtWidgets.QMenu = dot_menu
         self.gesture: str = ""
         self.start: QtCore.QPoint = QtCore.QPoint()
         self.source_start: QtCore.QPointF = QtCore.QPointF()
@@ -109,17 +142,33 @@ class SelectionEditor(QtCore.QObject):
         self.rubber: QtWidgets.QRubberBand = QtWidgets.QRubberBand(
             QtWidgets.QRubberBand.Shape.Rectangle, view.viewport()
         )
+        # One right-click menu for the selection, in every tool.
         self.menu: QtWidgets.QMenu = QtWidgets.QMenu(view)
-        self.change_class_action: QtGui.QAction = self.menu.addAction(
-            "Change class…", self.change_class
+        self.active_class_action: QtGui.QAction = self.menu.addAction(
+            "Change to Active Class\tR", self.change_to_active_class
         )
-        dot_menu.insertAction(dot_menu.actions()[0], self.change_class_action)
-        dot_menu.aboutToShow.connect(self.update_menu)
-        self.menu.addAction("Move by pixel offset…", self.move_by_offset)
-        self.menu.addAction("Delete selection", self.delete_selection)
-        self.menu.addAction("Clear selection", self.clear)
+        self.class_menu: QtWidgets.QMenu = self.menu.addMenu("Change Class")
+        self.class_menu.aboutToShow.connect(self.populate_class_menu)
+        self.change_class_action: QtGui.QAction = self.class_menu.menuAction()
+        self.move_action: QtGui.QAction = self.menu.addAction(
+            "Move by Offset…", self.move_by_offset
+        )
+        self.delete_action: QtGui.QAction = self.menu.addAction(
+            "Delete\tDel", self.delete_selection
+        )
+        self.menu.addSeparator()
         self.properties_action: QtGui.QAction = self.menu.addAction(
-            "Annotation properties…", self.properties
+            "Properties…", self.properties
+        )
+        self.lock_action: QtGui.QAction = self.menu.addAction(
+            "Lock", lambda: self.set_locked(True)
+        )
+        self.unlock_action: QtGui.QAction = self.menu.addAction(
+            "Unlock", lambda: self.set_locked(False)
+        )
+        self.menu.addSeparator()
+        self.clear_action: QtGui.QAction = self.menu.addAction(
+            "Clear Selection\tEsc", self.clear
         )
         self.menu.aboutToShow.connect(self.update_menu)
         view.viewport().installEventFilter(self)
@@ -145,16 +194,20 @@ class SelectionEditor(QtCore.QObject):
             QtCore.QEvent.Type.ContextMenu,
         } or sip.isdeleted(self.view):
             return False
-        if self.controls.mode is InteractionMode.COUNT:
-            if (
-                watched is self.view.viewport()
-                and kind == QtCore.QEvent.Type.ContextMenu
-                and self.canvas.selection
-            ):
-                context: QtGui.QContextMenuEvent = cast(QtGui.QContextMenuEvent, event)
-                self.dot_menu.exec(context.globalPos())
+        if (
+            watched is self.view.viewport()
+            and kind == QtCore.QEvent.Type.ContextMenu
+            and self.controls.mode is not InteractionMode.SELECT
+        ):
+            # Drawing tools keep right-click free while a draft is open.
+            if self.view.has_annotation_draft():
+                return False
+            self.view.view_activated.emit()
+            if self.view.annotation_target_blocked:
                 return True
-            return False
+            self.update_menu()
+            self.menu.exec(cast(QtGui.QContextMenuEvent, event).globalPos())
+            return True
         if self.controls.mode is not InteractionMode.SELECT:
             return False
         if (
@@ -203,10 +256,11 @@ class SelectionEditor(QtCore.QObject):
         }
 
     def selection_description(self) -> str:
-        """Describe selected dots, annotations, and locks for the selection tooltip."""
+        """Describe selected points, annotations, and locks for the tooltip."""
         counts: Counter[str] = Counter(name for name, _point in self.canvas.selection)
         lines: list[str] = [
-            f"{sum(counts.values())} dots; {len(self.canvas.selected_annotation_indices)} annotations"
+            f"{sum(counts.values())} points; "
+            f"{len(self.canvas.selected_annotation_indices)} annotations"
         ]
         lines.extend(f"{name}: {count}" for name, count in sorted(counts.items()))
         for index in sorted(self.canvas.selected_annotation_indices):
@@ -217,43 +271,75 @@ class SelectionEditor(QtCore.QObject):
             )
         return "\n".join(lines)
 
+    def single_annotation(self) -> Annotation | None:
+        """Return the one selected annotation when no dots are selected."""
+        indices: set[int] = self.canvas.selected_annotation_indices
+        if len(indices) != 1 or self.canvas.selection:
+            return None
+        index: int = next(iter(indices))
+        if 0 <= index < len(self.canvas.external_annotations):
+            return self.canvas.external_annotations[index]
+        return None
+
     def update_menu(self) -> None:
-        """Enable actions for the current mix of dots and annotations."""
-        self.change_class_action.setEnabled(bool(self.canvas.selection))
-        self.properties_action.setEnabled(
-            len(self.canvas.selected_annotation_indices) == 1
-            and not self.canvas.selection
+        """Enable, rather than hide, the actions for the current selection."""
+        dots: bool = bool(self.canvas.selection)
+        anything: bool = dots or bool(self.canvas.selected_annotation_indices)
+        annotation: Annotation | None = self.single_annotation()
+        self.active_class_action.setEnabled(
+            dots and self.canvas.current_class_name is not None
         )
+        self.change_class_action.setEnabled(dots and bool(self.canvas.classes))
+        self.move_action.setEnabled(anything)
+        self.delete_action.setEnabled(anything)
+        self.properties_action.setEnabled(annotation is not None)
+        self.lock_action.setEnabled(annotation is not None and not annotation.locked)
+        self.unlock_action.setEnabled(annotation is not None and annotation.locked)
+        self.clear_action.setEnabled(anything)
+
+    def populate_class_menu(self) -> None:
+        """List the project's classes as Change Class choices."""
+        self.class_menu.clear()
+        for row, name in enumerate(self.canvas.classes):
+            action: QtGui.QAction = self.class_menu.addAction(
+                name, lambda target=name: self.change_class(target)
+            )
+            if row < 10:
+                action.setToolTip(f"{name} ({(row + 1) % 10})")
 
     def properties(self) -> None:
         """Use the existing properties editor for one selected annotation."""
         self.controls.widget.edit_selected_annotation_properties_for_canvas(self.canvas)
 
-    def change_class(self) -> None:
-        """Choose an existing class for selected count dots."""
-        if not self.canvas.selection or not self.canvas.classes:
-            return
-        count: int = len(self.canvas.selection)
-        classes: set[str] = {name for name, _point in self.canvas.selection}
-        current: str = next(iter(classes)) if len(classes) == 1 else "Mixed classes"
-        annotations: int = len(self.canvas.selected_annotation_indices)
-        label: str = (
-            f"Change class for {count} selected {'dot' if count == 1 else 'dots'}."
-        )
-        label += f"\nCurrent class: {current}"
-        if annotations:
-            label += "\nSelected annotations keep their labels."
+    def set_locked(self, locked: bool) -> None:
+        """Lock or unlock the one selected annotation.
 
-        dialog: QtWidgets.QInputDialog = QtWidgets.QInputDialog(self.view)
-        dialog.setWindowTitle("Change class")
-        dialog.setLabelText(label)
-        dialog.setComboBoxItems(self.canvas.classes)
-        dialog.setTextValue(self.canvas.current_class_name or self.canvas.classes[0])
-        dialog.setOkButtonText("Apply")
-        accepted: int = dialog.exec()
-        target: str = dialog.textValue()
-        dialog.deleteLater()
-        if accepted and self.canvas.change_selected_point_class(target):
+        Args:
+            locked: Requested lock state.
+        """
+        if self.single_annotation() is not None:
+            self.canvas.selected_external_annotation_index = next(
+                iter(self.canvas.selected_annotation_indices)
+            )
+            self.controls.widget.set_selected_annotation_locked_for_canvas(
+                self.canvas, locked
+            )
+            self.controls.refresh()
+
+    def change_to_active_class(self) -> None:
+        """Move the selected dots to the active class (the R key)."""
+        if self.canvas.current_class_name is not None:
+            self.change_class(self.canvas.current_class_name)
+
+    def change_class(self, target: str) -> None:
+        """Move the selected dots to an existing class as one undoable edit.
+
+        Args:
+            target: Destination class.
+        """
+        if not self.canvas.selection or target not in self.canvas.classes:
+            return
+        if self.canvas.change_selected_point_class(target):
             current_canvas: Canvas = self.controls.widget.canvas
             if (
                 self.canvas is not current_canvas
@@ -425,7 +511,7 @@ class SelectionEditor(QtCore.QObject):
         actions: dict[QtGui.QAction, Target] = {}
         for number, hit in enumerate(nearby, 1):
             text: str = (
-                f"Dot · {hit.class_name}"
+                f"Point · {hit.class_name}"
                 if hit.kind == "dot"
                 else f"{self.canvas.external_annotations[hit.annotation].display_label} · annotation {hit.annotation + 1}"
             )
@@ -725,34 +811,12 @@ class SelectionEditor(QtCore.QObject):
         self.edit(delete=True)
 
     def move_by_offset(self) -> None:
-        """Offer precise source-pixel offsets as an optional group operation."""
+        """Move the whole selection by a precise source-pixel offset."""
         if not self.editable():
             return
-        x: float
-        y: float
-        accepted: bool
-        x, accepted = QtWidgets.QInputDialog.getDouble(
-            self.view,
-            "Move by pixel offset",
-            "Horizontal source pixels",
-            0,
-            -1000000,
-            1000000,
-            1,
-        )
-        if not accepted:
-            return
-        y, accepted = QtWidgets.QInputDialog.getDouble(
-            self.view,
-            "Move by pixel offset",
-            "Vertical source pixels",
-            0,
-            -1000000,
-            1000000,
-            1,
-        )
-        if accepted:
-            self.edit(offset=QtCore.QPointF(x, y))
+        offset: QtCore.QPointF | None = ask_offset(self.view)
+        if offset is not None:
+            self.edit(offset=offset)
 
     def context_menu(self, event: QtGui.QContextMenuEvent) -> None:
         """Expose whole-item actions for the clicked selection.

@@ -164,7 +164,7 @@ def test_trace_in_overflow_uses_the_same_cutline_without_snap(
     controls = window.workspace_controls
     window.resize(900, 850)
     qtbot.wait(40)
-    tools = widget.workspace_layout.groups[1]
+    tools = widget.workspace_layout.edit_group
     assert all(button.isHidden() for button in tools.option_buttons)
     menus: list[QtWidgets.QMenu] = [
         menu

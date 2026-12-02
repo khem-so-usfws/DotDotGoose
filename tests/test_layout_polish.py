@@ -18,24 +18,23 @@ def resource_paths() -> None:
 
 
 def test_starting_width_and_resizing(window: MainWindow, qtbot: Any) -> None:
-    """A wide starting window reserves 425 pixels but allows manual resizing.
+    """Side panes start at a working width and can be resized.
 
     Args:
         window: Initialized main window.
         qtbot: Qt interaction fixture.
     """
-    layout: Any = window.centralWidget().workspace_layout
     window.resize(1700, 900)
     qtbot.wait(20)
-    assert abs(layout.splitter.sizes()[0] - 425) <= 2
-    old: list[int] = layout.splitter.sizes()
-    layout.splitter.setSizes([350, old[1] + 75, old[2]])
-    assert abs(layout.splitter.sizes()[0] - 350) <= 2
-    assert window.centralWidget().framePointWidget.minimumWidth() < 425
+    classes: QtWidgets.QDockWidget = window.panes.classes
+    assert 200 <= classes.width() <= 420
+    window.resizeDocks([classes], [350], QtCore.Qt.Orientation.Horizontal)
+    qtbot.wait(20)
+    assert abs(classes.width() - 350) <= 8
 
 
 def test_class_beside_count_and_compact_tool(window: MainWindow, qtbot: Any) -> None:
-    """The class stays with Tools in expanded/compact layouts, outside the status bar.
+    """The class picker follows Count Points in expanded and compact layouts.
 
     Args:
         window: Initialized main window.
@@ -43,36 +42,56 @@ def test_class_beside_count_and_compact_tool(window: MainWindow, qtbot: Any) -> 
     """
     widget: Any = window.centralWidget()
     layout: Any = widget.workspace_layout
+    picker: QtWidgets.QComboBox = window.workspace_controls.class_combo
     window.resize(1700, 900)
     qtbot.wait(20)
-    group: Any = layout.groups[1]
+    group: Any = layout.tools_group
     assert (
-        group.buttons[-1].defaultAction()
+        group.buttons[0].defaultAction()
         is window.workspace_controls.actions[InteractionMode.COUNT]
     )
-    assert group.layout().itemAt(group.class_slot).widget() is layout.class_indicator
-    assert layout.class_indicator.parentWidget() is group
-    assert not window.statusBar().isAncestorOf(layout.class_indicator)
-    assert "Bird" in layout.class_indicator.text()
+    assert group.layout().itemAt(group.class_slot).widget() is picker
+    assert picker.parentWidget() is group
+    assert not window.statusBar().isAncestorOf(picker)
+    assert picker.currentText() == "Bird"
     group.set_compact(True)
     assert group.layout().itemAt(group.layout().count() - 2).widget() is group.selector
-    assert (
-        group.layout().itemAt(group.layout().count() - 1).widget()
-        is layout.class_indicator
-    )
-    assert layout.class_indicator.isVisible()
+    assert group.layout().itemAt(group.layout().count() - 1).widget() is picker
+    assert picker.isVisible()
     group.set_compact(False)
-    assert group.layout().itemAt(group.class_slot).widget() is layout.class_indicator
+    assert group.layout().itemAt(group.class_slot).widget() is picker
+
+
+def test_class_picker_selects_class(window: MainWindow, qtbot: Any) -> None:
+    """Choosing a class in the toolbar sets the counting class.
+
+    Args:
+        window: Initialized main window.
+        qtbot: Qt interaction fixture.
+    """
+    widget: Any = window.centralWidget()
+    widget.canvas.add_class("Gull")
+    widget.point_widget.display_classes()
+    window.workspace_controls.refresh()
+    picker: QtWidgets.QComboBox = window.workspace_controls.class_combo
+    assert [picker.itemText(i) for i in range(picker.count())] == ["Bird", "Gull"]
+    picker.activated.emit(1)
+    assert widget.canvas.current_class_name == "Gull"
+    window.workspace_controls.refresh()
+    assert picker.currentText() == "Gull"
 
 
 def test_restored_folder_and_matching_menus(window: MainWindow) -> None:
-    """The original folder row is visible; Recover/Export share icon/menu styling.
+    """The 1.9.4 folder row sits below the views; Recover/Export match styling.
 
     Args:
         window: Initialized main window.
     """
     widget: Any = window.centralWidget()
     assert widget.pushButtonFolder.isVisible()
+    assert widget.frameCenter.isAncestorOf(widget.pushButtonFolder)
+    assert widget.frameCenter.isAncestorOf(widget.labelWorkingDirectory)
+    assert not window.panes.project.isAncestorOf(widget.pushButtonFolder)
     assert widget.label_3.text() == "Working Directory:"
     assert widget.label_3.isVisible()
     assert widget.labelWorkingDirectory.text()

@@ -22,7 +22,7 @@
 # along with with this software.  If not, see <http://www.gnu.org/licenses/>.
 #
 # --------------------------------------------------------------------------
-__version__ = "1.9.4"
+__version__ = "1.9.5"
 
 from .dark_mode_palette import DarkModePalette  # noqa: F401
 from .about_dialog import AboutDialog  # noqa: F401

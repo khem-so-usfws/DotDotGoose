@@ -64,7 +64,7 @@ def add_photos(widget: CentralWidget, tmp_path: Path) -> None:
 
 
 def open_editor(window: MainWindow, qtbot: QtBot) -> PhotoSelectionEditor:
-    """Show the editor through the View menu action.
+    """Show the Image Selection pane, as View ▸ Panes or the status bar does.
 
     Args:
         window: Main window fixture.
@@ -73,9 +73,11 @@ def open_editor(window: MainWindow, qtbot: QtBot) -> PhotoSelectionEditor:
     Returns:
         The visible editor.
     """
-    window.edit_photo_selection_action.trigger()
+    window.photo_selection_label.click()
     editor: PhotoSelectionEditor = window.photo_selection_editor
     qtbot.waitUntil(editor.isVisible)
+    # add_photos fills the project without load signals; reload the list.
+    editor.refresh()
     return editor
 
 
@@ -243,7 +245,7 @@ def test_editor_include_exclude_restore(
     assert editor.photo_list.topLevelItemCount() == len(PHOTOS)
     assert row(editor, "a.png").text(1) == "1"
     assert not editor.save_button.isEnabled()
-    assert not window.restore_photo_selection_action.isEnabled()
+    assert not editor.restore_button.isEnabled()
 
     set_checked(editor, "a.png", True)
     selection: PhotoSelection | None = widget.canvas.photo_selection
@@ -258,53 +260,139 @@ def test_editor_include_exclude_restore(
     ]
     model = widget.point_widget.model
     assert model.rowCount() == 3
-    assert window.photo_selection_label.text() == "Selected photos · 3 of 5"
+    assert window.photo_selection_label.text() == "3 of 5 images selected"
     assert EDITED_DESCRIPTION in window.photo_selection_label.toolTip()
-    assert "Changes 1 (+1 −0)" in editor.stats_label.text()
-    assert window.restore_photo_selection_action.isEnabled()
+    assert "+1 −0 from imported" in editor.stats_label.text()
+    assert editor.restore_button.isEnabled()
 
     set_checked(editor, "d.png", False)
     assert row(editor, "d.png").text(2) == "−"
-    assert "Imported 2" in editor.stats_label.text()
+    assert "2 of 5 selected" in editor.stats_label.text()
 
-    window.restore_photo_selection_action.trigger()
+    editor.restore_button.click()
     assert widget.canvas.photo_selection is imported
     assert row(editor, "a.png").checkState(PHOTO_COLUMN) == (
         QtCore.Qt.CheckState.Unchecked
     )
 
 
-def test_bulk_actions_follow_filter_and_keep_one_photo(
+def test_pane_buttons_and_select_all_invert_keep_one_image(
     window: MainWindow, qtbot: QtBot, tmp_path: Path  # noqa: F811
 ) -> None:
-    """Bulk buttons act on filtered rows and never empty the selection."""
+    """The pane offers Load, Restore, Save As, Select All, and Invert only."""
     widget: CentralWidget = cast(CentralWidget, window.centralWidget())
     add_photos(widget, tmp_path)
     editor: PhotoSelectionEditor = open_editor(window, qtbot)
-    editor.filter_edit.setText("C.P")
-    assert [
-        editor.photo_list.topLevelItem(i).text(0)
-        for i in range(editor.photo_list.topLevelItemCount())
-        if not editor.photo_list.topLevelItem(i).isHidden()
-    ] == ["c.png"]
-    editor.exclude_button.click()
+    buttons: list[str] = [
+        button.text() for button in editor.findChildren(QtWidgets.QPushButton)
+    ]
+    assert buttons == [
+        "Select All",
+        "Invert",
+        "Load…",
+        "Restore Imported",
+        "Save As…",
+    ]
+    assert not editor.findChildren(QtWidgets.QLineEdit)
+    assert editor.windowTitle() == "Image Selection"
+    header: QtWidgets.QTreeWidgetItem = editor.photo_list.headerItem()
+    assert [header.text(i) for i in range(3)] == ["Image", "Count", "Change"]
+    file_menu: QtWidgets.QMenu = window.menuBar().actions()[0].menu()
+    assert "Photo Selection" not in [a.text() for a in file_menu.actions()]
+    assert "Image Selection" not in [a.text() for a in file_menu.actions()]
+
+    set_checked(editor, "c.png", False)
     selection: PhotoSelection | None = widget.canvas.photo_selection
     assert selection is not None
     assert selection.names == ("a.png", "b.png", "d.png", "e.png")
     assert selection.original is None
+    assert editor.stats_label.text() == "4 of 5 selected · +0 −1 from all"
 
-    editor.filter_edit.clear()
     editor.invert_button.click()
     selection = widget.canvas.photo_selection
     assert selection is not None and selection.names == ("c.png",)
 
-    editor.exclude_button.click()
+    # Deselecting the last image is refused; the scope stays as it was.
+    set_checked(editor, "c.png", False)
     assert widget.canvas.photo_selection == selection
 
-    editor.include_button.click()
-    # Every photo with no imported original means no filter at all.
+    editor.select_all_button.click()
+    # Every image with no imported original means no filter at all; the
+    # count stays visible as the way into the pane.
     assert widget.canvas.photo_selection is None
-    assert not window.photo_selection_label.isVisible()
+    assert window.photo_selection_label.isVisible()
+    assert window.photo_selection_label.text() == "5 of 5 images selected"
+
+
+def highlight(editor: PhotoSelectionEditor, names: list[str]) -> None:
+    """Highlight rows the way Ctrl+click does.
+
+    Args:
+        editor: Image Selection pane.
+        names: Images to highlight.
+    """
+    editor.photo_list.clearSelection()
+    for name in names:
+        row(editor, name).setSelected(True)
+    editor.photo_list.setCurrentItem(
+        row(editor, names[0]), 0, QtCore.QItemSelectionModel.SelectionFlag.NoUpdate
+    )
+
+
+def test_highlighted_rows_change_together(
+    window: MainWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Space, a checkbox click, and the right-click menu apply to every row."""
+    widget: CentralWidget = cast(CentralWidget, window.centralWidget())
+    add_photos(widget, tmp_path)
+    editor: PhotoSelectionEditor = open_editor(window, qtbot)
+    tree: QtWidgets.QTreeWidget = editor.photo_list
+    assert (
+        tree.selectionMode()
+        == QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
+    )
+
+    # Space on highlighted rows follows the current row: checked → deselect.
+    highlight(editor, ["b.png", "c.png", "d.png"])
+    tree.setFocus()
+    qtbot.keyClick(tree, QtCore.Qt.Key.Key_Space)
+    selection: PhotoSelection | None = widget.canvas.photo_selection
+    assert selection is not None and selection.names == ("a.png", "e.png")
+    assert editor.highlighted_names() == ["b.png", "c.png", "d.png"]
+    qtbot.keyClick(tree, QtCore.Qt.Key.Key_Space)
+    assert widget.canvas.photo_selection is None
+
+    # Clicking one highlighted row's checkbox applies to all highlighted rows.
+    highlight(editor, ["a.png", "e.png"])
+    item: QtWidgets.QTreeWidgetItem = row(editor, "e.png")
+    rect: QtCore.QRect = tree.visualItemRect(item)
+    option: QtWidgets.QStyleOptionViewItem = QtWidgets.QStyleOptionViewItem()
+    option.rect = rect
+    option.features |= QtWidgets.QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
+    check: QtCore.QRect = tree.style().subElementRect(
+        QtWidgets.QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, tree
+    )
+    qtbot.mouseClick(
+        tree.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=check.center()
+    )
+    selection = widget.canvas.photo_selection
+    assert selection is not None and selection.names == ("b.png", "c.png", "d.png")
+    assert editor.highlighted_names() == ["a.png", "e.png"]
+
+    # The right-click menu names the batch and applies it.
+    menus: list[QtWidgets.QMenu] = []
+    monkeypatch.setattr(QtWidgets.QMenu, "popup", lambda menu, _pos: menus.append(menu))
+    highlight(editor, ["a.png", "b.png"])
+    editor._context_menu(QtCore.QPoint(5, 5))
+    texts: list[str] = [a.text() for a in menus[-1].actions() if a.text()]
+    assert texts == ["Select 2 Images", "Deselect 2 Images", "Open in Active View"]
+    menus[-1].actions()[0].trigger()
+    selection = widget.canvas.photo_selection
+    assert selection is not None
+    assert selection.names == ("a.png", "b.png", "c.png", "d.png")
+    menus[-1].actions()[1].trigger()
+    selection = widget.canvas.photo_selection
+    assert selection is not None and selection.names == ("c.png", "d.png")
 
 
 def test_excluding_shown_photo_moves_pane_to_nearest(
@@ -361,7 +449,7 @@ def test_save_as_from_editor(
         return args[2], "*.json"
 
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", choose)
-    window.save_photo_selection_action.trigger()
+    editor.save_button.click()
     target: Path = tmp_path / "selection-plan-ddg-edited.json"
     assert suggested == [str(target)]
     assert target.is_file()

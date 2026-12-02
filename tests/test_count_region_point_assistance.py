@@ -64,13 +64,12 @@ def test_display_points_marks_only_outside_points(qtbot: Any, monkeypatch: Any) 
     assert item_kinds.count("ddg_count_region_warning") == 1
 
 
-def test_outside_point_warning_can_reject_placement(
-    qtbot: Any, monkeypatch: Any
-) -> None:
-    """Rejecting the warning dialog should leave DDG point data unchanged."""
+def test_outside_point_adds_with_status_notice(qtbot: Any, monkeypatch: Any) -> None:
+    """An outside point is added at once and announced in the status bar."""
     canvas: Canvas = Canvas()
     canvas.current_image_name = "IMG_8001.JPG"
     canvas.current_class_name = "COMU"
+    canvas.colors = {"COMU": QtGui.QColor("blue")}
     canvas.points = {"IMG_8001.JPG": {}}
     canvas.external_annotations = [_count_region()]
     monkeypatch.setattr(
@@ -78,20 +77,28 @@ def test_outside_point_warning_can_reject_placement(
         "warn_outside_count_region_point_enabled",
         lambda: True,
     )
-    monkeypatch.setattr(
-        QtWidgets.QMessageBox,
-        "question",
-        lambda *args, **kwargs: QtWidgets.QMessageBox.StandardButton.No,
-    )
+
+    def no_dialog(*_args: object, **_kwargs: object) -> None:
+        """Fail if adding a point still opens a dialog."""
+        raise AssertionError("no dialog expected")
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", no_dialog)
+    messages: list[str] = []
+    canvas.status_message.connect(messages.append)
 
     canvas.add_point(QtCore.QPointF(150.0, 50.0))
 
-    assert canvas.points["IMG_8001.JPG"] == {}
-    assert canvas.dirty is False
+    assert canvas.points["IMG_8001.JPG"]["COMU"] == [QtCore.QPointF(150.0, 50.0)]
+    assert canvas.dirty is True
+    assert messages == ["Point added outside the count region · Ctrl+Z to undo"]
+
+    messages.clear()
+    canvas.add_point(QtCore.QPointF(50.0, 50.0))
+    assert messages == []
 
 
 def test_outside_point_warning_can_be_disabled(qtbot: Any, monkeypatch: Any) -> None:
-    """Disabling the warning should allow outside points without prompting."""
+    """Disabling the notice should allow outside points silently."""
     canvas: Canvas = Canvas()
     canvas.current_image_name = "IMG_8002.JPG"
     canvas.current_class_name = "COMU"

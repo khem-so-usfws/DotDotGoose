@@ -10,7 +10,7 @@ from ddg.central_widget import CentralWidget
 
 
 def test_reference_dots_and_history(qtbot: Any, tmp_path: Path) -> None:
-    """Reference edits update shared counts and survive promotion and undo."""
+    """Reference edits update shared counts and survive photo changes and undo."""
     widget: CentralWidget = CentralWidget()
     qtbot.addWidget(widget)
     for name in ("a.png", "b.png"):
@@ -34,7 +34,7 @@ def test_reference_dots_and_history(qtbot: Any, tmp_path: Path) -> None:
     widget.undo_global_history()
     assert widget.canvas.points["b.png"]["Bird"][0] == QtCore.QPointF(20, 20)
     widget.redo_global_history()
-    widget.make_reference_current()
+    widget.load_current_image("b.png")
     assert widget.canvas.current_image_name == "b.png"
     widget.undo_global_history()
     assert widget.canvas.points["b.png"]["Bird"][0] == QtCore.QPointF(20, 20)

@@ -18,10 +18,11 @@ C, Z, and X are temporary overrides: release the key and the current count or an
 
 ## Annotation types
 
-The Tools toolbar and **Annotations** menu provide four drawing tools.
+The Tools toolbar and **Tools** menu provide four drawing tools: **Landmark**,
+**Text Label**, **Line**, and **Polygon**.
 
 - **Landmark point** (`landmark`) — a non-count point for visual reference.
-- **Text Label** (`text_label`) — an outlined caption anchored to a point on a photo.
+- **Text Label** (`text_label`) — an outlined caption anchored to a point on an image.
 - **Cutline** (`cutline`) — a line/polyline used to mark a visual division.
 - **Count region** (`count_region`) — a polygon defining the valid counting area for an image.
 
@@ -31,38 +32,38 @@ All annotation coordinates are stored in original source-image pixel coordinates
 
 ### Landmark
 
-Choose **Annotations > Draw Landmark Point** and click once. Press **Esc** to cancel before placement.
+Choose **Landmark** (Ctrl+Shift+M) and click once. Press **Esc** to cancel before placement.
 
 ### Text label
 
-Choose **Text Label** beside **Landmark** in the main toolbar, or choose
-**Annotations > Add Text Label**. Click any open photo, type a short caption,
+Choose **Text Label** (Ctrl+Shift+T) beside **Landmark** in the main toolbar or the **Tools**
+menu. Click any open image, type a short caption,
 and press **Enter**. Use **Esc** or **Cancel** in the prompt to skip placement.
-The tool stays active for the next label. Choose **Count dots** to resume counting.
+The tool stays active for the next label. Choose **Count Points** to resume counting.
 
-The anchor follows the photo. The text stays upright at a fixed display size
+The anchor follows the image. The text stays upright at a fixed display size
 while you pan, zoom, or rotate. Hover over a shortened caption to read the full
 text. Text labels leave counts and count regions unchanged.
 
 ### Cutline
 
-Choose **Annotations > Draw Cutline**, click two or more vertices, then press **Enter** or double-click to finish. Press **Esc** to cancel an unfinished line.
+Choose **Line** (Ctrl+Shift+L), click two or more vertices, then press **Enter** or double-click to finish. Press **Esc** to cancel an unfinished line.
 
 ### Count-region polygon
 
-Choose **Annotations > Draw Count Region Polygon**, click three or more vertices, then press **Enter** or double-click to finish. Press **Esc** to cancel an unfinished polygon.
+Choose **Polygon** (Ctrl+Shift+P), click three or more vertices, then press **Enter** or double-click to finish. Press **Esc** to cancel an unfinished polygon.
 
-For images where the complete image is valid for counting, use **Annotations > Use Whole Image as Count Region**.
+For images where the complete image is valid for counting, use **Tools > Use Whole Image as Count Region**.
 
 ## Editing annotations
 
-Use **Select** to click, move, or delete whole annotations and count dots.
+Use **Select** to click, move, or delete whole annotations and count points.
 Shift+click adds or removes an item, and Shift+drag selects fully enclosed
 items. An overlap menu helps choose among nearby items.
 
 Click a text label's caption or anchor to select it. Drag a selected label to
-move its anchor, or press **Delete** to remove it. Choose **Annotation properties…**
-from its right-click or selection menu to edit the caption. Unlock a locked
+move its anchor, or press **Delete** to remove it. Choose **Properties…**
+from its right-click menu or the **Edit** menu to edit the caption. Unlock a locked
 label before changing its text or location. Creation, text changes, moves, and
 deletions use the same cross-pane undo/redo as other annotations.
 
@@ -83,7 +84,7 @@ To copy a section of a cutline into a new or reshaped count area, choose
 on the same visible cutline. Trace inserts the intervening cutline vertices in
 the clicked direction. Resume the polygon sketch, or trace another stretch.
 The line and polygon remain independently editable. Esc exits Trace and keeps
-the surrounding sketch. Snap and Trace are in **Edit Shape** at narrow widths.
+the surrounding sketch. Snap and Trace are in **Edit Shape** at narrow widths and in the **Tools** menu.
 
 Press **Backspace** to remove the last reshape sketch point, or **Esc** to cancel the edit. After applying a reshape,
 continue working on the selected annotation or click **Select** to select a
@@ -93,16 +94,16 @@ properties, and invalid polygon geometry is blocked. **Ctrl+Z** and
 
 ## Properties, visibility, and symbology
 
-The `Annotations` menu provides:
-
-- **Annotation Properties...** to change the semantic label or caption and lock state.
-- **Lock Selected Annotation** / **Unlock Selected Annotation**.
-- independent show/hide toggles for text labels, landmarks, lines, and polygons.
-- **Symbology...** to set color and stroke weight independently for landmarks, cutlines, and count regions.
+The right-click menu and the **Edit** menu provide **Properties…** (semantic
+label or caption and lock state), **Lock**, and **Unlock** for one selected
+annotation. **View > Annotation Types** has independent show/hide toggles for
+**Landmarks**, **Text Labels**, **Lines**, and **Polygons**. They are grayed
+while the toolbar's **Annotations** button hides all annotation categories.
+**View > Symbology…** sets color and stroke weight independently for Landmarks,
+Lines, and Polygons. Cutline and count region remain label values, set in
+**Properties…**.
 
 Symbology and visibility are DDG display preferences. They do not modify annotation geometry or semantic labels.
-**Annotations > Show Text Labels** controls captions separately from landmark
-points. The toolbar's **Annotations** button controls all annotation categories.
 
 ## Count-region behavior
 
@@ -112,8 +113,8 @@ Optional assistance includes:
 
 - dimming image areas outside the valid count region;
 - highlighting points outside the valid area;
-- warning before adding a new point outside the valid area;
-- **Count Region QA...** summaries by class.
+- a status notice after adding a new point outside the valid area (it does not interrupt counting; Ctrl+Z removes the point);
+- **Tools > Count Region QA…** summaries by class.
 
 The QA dialog provides **Previous Outside Point** and **Next Outside Point** controls to center the image on each outside-region point for review.
 
@@ -178,12 +179,13 @@ have a description. See the [LabelMe shape parser](https://github.com/wkentaro/l
 
 ## Shared toolbar tools
 
-The Tools toolbar exposes Count dots, Landmark, Text Label, Line, Polygon, Select, and Edit Shape.
-Choose one tool and use any open pane directly. Drawing tools stay active after
-completion. Select handles dots and every annotation type without choosing
+The toolbar's tool groups read Annotate (Landmark, Text Label, Line, Polygon),
+Edit (Select, Edit Shape, Snap, Trace), and Count (Count Points and its class list).
+Choose one tool and use any open view directly. Drawing tools stay active after
+completion. Select handles points and every annotation type without choosing
 a geometry type first. Shift+click toggles items, Shift+drag from empty space adds
 items fully enclosed by the box, and dragging an already-selected item moves the
 selected group. Delete/Backspace removes the group in one undoable action. Clicking empty space or pressing Esc clears selection
 while retaining the tool. Esc cancels an unfinished drawing and retains its tool;
-click Count dots to return to counting. Unfinished shapes must be finished or
-explicitly cancelled before changing tools, images, or hiding their pane.
+click Count Points to return to counting. Unfinished shapes must be finished or
+explicitly cancelled before changing tools, images, or closing their view.

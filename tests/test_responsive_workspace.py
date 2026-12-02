@@ -38,7 +38,7 @@ def test_pending_fields_follow_original_image(
     assert canvas.custom_fields["data"]["Note"]["a.png"] == "Current text"
     assert not line.timer.isActive()
     assert line.text() == ""
-    assert widget.groupBoxImageData.title() == "Image data — Pane 2"
+    assert widget.groupBoxImageData.title() == "View 2 · b.png"
     assert widget.groupBoxImageData.toolTip() == "b.png"
     qtbot.keyClicks(line, "Reference text")
     path: Path = tmp_path / "survey.pnt"
@@ -87,48 +87,63 @@ def test_coordinates_reference_and_project_survey(
     assert widget.lineEditY.text() == "456"
     widget.image_workspace.set_count(1)
     assert widget.workspace_layout.bound_canvas is widget.canvas
-    assert widget.groupBoxImageData.title() == "Image data — Pane 1"
+    assert widget.groupBoxImageData.title() == "View 1 · a.png"
 
 
-def test_pane_overflow_and_restore(window: MainWindow, qtbot: Any) -> None:
-    """Narrow headers expose hidden controls in More and restore them when widened.
+def test_view_controls_and_draggable_title(window: MainWindow, qtbot: Any) -> None:
+    """Views keep 1.9.4's rows; narrow views move clipped controls into More.
 
     Args:
         window: Initialized main window.
         qtbot: Qt interaction fixture.
     """
     widget: Any = window.centralWidget()
-    window.resize(900, 850)
-    qtbot.wait(30)
-    for overflow in widget.workspace_layout.pane_overflows:
-        pane: Any = overflow.pane
-        if not pane.isVisible():
-            continue
-        assert pane.layout().count() == 3
-        assert pane.rect().contains(pane.overflow_button.geometry())
-        assert pane.image_combo.width() >= pane.image_combo.minimumWidth()
-        assert pane.actual_size_button.isHidden()
-        action: QtGui.QAction = overflow.proxies[pane.actual_size_button]
-        assert action.isVisible()
-        action.trigger()
-        assert abs(pane.graphics_view.transform().determinant() - 1.0) < 0.0001
-        assert (
-            pane.graphics_view.parentWidget()
-            .rect()
-            .contains(pane.graphics_view.geometry())
-        )
-        assert widget.frameCenter.rect().contains(
-            pane.mapTo(widget.frameCenter, pane.rect().bottomRight())
-        )
     window.resize(1900, 950)
     qtbot.wait(30)
-    for overflow in widget.workspace_layout.pane_overflows:
-        if not overflow.pane.isVisible():
+    for name, (pane, _canvas) in widget.image_panes.items():
+        if not pane.isVisible():
             continue
-        assert not overflow.pane.actual_size_button.isHidden()
-        assert not overflow.proxies[overflow.pane.actual_size_button].isVisible()
-        assert not overflow.enhance.isHidden()
-        assert not overflow.pane.previous_button.isHidden()
+        dock: Any = widget.image_workspace.docks[name]
+        # The title bar holds only the name and Close: the rest drags.
+        title: QtWidgets.QWidget = dock.titleBarWidget()
+        assert len(title.findChildren(QtWidgets.QToolButton)) == 1
+        assert dock.caption.text().startswith("View ")
+        assert dock.caption.testAttribute(
+            QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
+        for control in pane.header_widgets() + pane.control_widgets():
+            assert not title.isAncestorOf(control)
+            assert pane.isAncestorOf(control)
+        texts: list[str] = [
+            button.defaultAction().iconText() for button in pane.control_buttons
+        ]
+        assert texts == ["Fit", "1:1", "↶", "↷", "Enhance"]
+        assert all(button.isVisible() for button in pane.control_buttons)
+        assert pane.previous_button.text() == "Prev"
+        assert pane.next_button.text() == "Next"
+        visible: list[str] = [
+            action.text()
+            for action in pane.overflow_menu.actions()
+            if action.isVisible()
+        ]
+        assert visible == ["Close"]
+    window.resize(900, 850)
+    widget.image_workspace.set_count(4)
+    qtbot.wait(30)
+    pane: Any = widget.current_pane
+    pane.resize(150, pane.height())
+    pane.adapt_controls()
+    assert pane.fit_button.isVisible()
+    assert not pane.enhance_button.isVisible()
+    clipped: list[str] = [
+        action.text()
+        for action in pane.overflow_menu.actions()
+        if action.isVisible() and not action.isSeparator()
+    ]
+    assert clipped[-1] == "Close" and "Float" not in clipped
+    assert "Enhance" in clipped
+    pane.actual_size_action.trigger()
+    assert abs(pane.graphics_view.transform().determinant() - 1.0) < 0.0001
 
 
 def test_toolbar_compaction_preserves_actions(window: MainWindow, qtbot: Any) -> None:
@@ -143,37 +158,40 @@ def test_toolbar_compaction_preserves_actions(window: MainWindow, qtbot: Any) ->
     font: QtGui.QFont = QtGui.QFont(window.font())
     font.setPointSize(16)
     window.setFont(font)
-    window.left_sidebar_action.setChecked(False)
-    window.right_sidebar_action.setChecked(False)
+    window.left_panes_action.trigger()
+    window.right_panes_action.trigger()
     window.resize(900, 850)
     qtbot.wait(50)
     controls.select_tool(InteractionMode.SELECT)
     qtbot.wait(10)
-    tools: Any = layout.groups[1]
+    tools: Any = layout.edit_group
     assert tools.compact
     assert tools.selector.text() == "Select"
     assert not tools.selector.isHidden()
     assert controls.actions[InteractionMode.SELECT].isVisible()
     assert controls.actions[InteractionMode.SELECT].isChecked()
     assert set(tools.selector.menu().actions()) == {
-        *controls.actions.values(),
+        controls.actions[InteractionMode.SELECT],
         controls.shape_menu.menuAction(),
     }
+    assert not layout.count_group.compact
     for group in layout.groups:
         visible: list[QtWidgets.QToolButton] = (
             [group.selector] if group.compact else group.buttons
         )
+        if group is layout.count_group:
+            visible = group.buttons
         for button in visible:
             rect: QtCore.QRect = QtCore.QRect(
                 button.mapTo(window, QtCore.QPoint()), button.size()
             )
             assert window.rect().contains(rect)
-    assert layout.class_indicator.isVisible()
-    assert "Bird" in layout.class_indicator.toolTip()
+    assert controls.class_combo.isVisible()
+    assert controls.class_combo.currentText() == "Bird"
 
 
-def test_sidebar_resize_export_and_path(window: MainWindow, monkeypatch: Any) -> None:
-    """Sidebars resize independently and compact project actions retain behavior.
+def test_pane_resize_export_and_path(window: MainWindow, monkeypatch: Any) -> None:
+    """Panes resize as docks and the Project pane keeps its actions and path.
 
     Args:
         window: Initialized main window.
@@ -181,20 +199,21 @@ def test_sidebar_resize_export_and_path(window: MainWindow, monkeypatch: Any) ->
     """
     widget: Any = window.centralWidget()
     layout: Any = widget.workspace_layout
-    assert layout.splitter.count() == 3
-    assert widget.framePointWidget.minimumWidth() < 425
-    assert not widget.framePointWidget.isHidden()
-    assert not widget.frameCustomField.isHidden()
-    old: list[int] = layout.splitter.sizes()
-    layout.splitter.setSizes([old[0] + 50, old[1] - 100, old[2] + 50])
-    assert layout.splitter.sizes() != old
+    panes: Any = window.panes
+    assert window.dockWidgetArea(panes.classes) == panes.area(panes.classes)
+    assert panes.classes.isAncestorOf(widget.point_widget.groupBoxClasses)
+    assert panes.fields.isAncestorOf(widget.frameCustomField)
+    old: int = panes.fields.width()
+    window.resizeDocks([panes.fields], [old + 60], QtCore.Qt.Orientation.Horizontal)
+    QtWidgets.QApplication.processEvents()
+    assert panes.fields.width() != old
     assert not widget.labelWorkingDirectory.isHidden()
     assert not widget.pushButtonFolder.isHidden()
     # The visible path may be shortened to fit the available width.
     assert widget.labelWorkingDirectory.text()
     assert widget.labelWorkingDirectory.full_path == widget.canvas.directory
     assert widget.labelWorkingDirectory.toolTip() == widget.canvas.directory
-    assert layout.class_indicator.parentWidget() is layout.groups[1]
+    assert window.workspace_controls.class_combo.parentWidget() is layout.tools_group
     layout.copy_path()
     assert QtWidgets.QApplication.clipboard().text() == widget.canvas.directory
     point: Any = widget.point_widget
@@ -230,7 +249,7 @@ def test_header_activation_and_image_change_flush(
     widget.canvas.add_custom_field(["Note", "line"])
     qtbot.wait(1)
     line: LineText = widget.frameCustomFields.findChild(LineText)
-    qtbot.mouseClick(widget.compare_pane.fit_button, QtCore.Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(widget.compare_pane.next_button, QtCore.Qt.MouseButton.LeftButton)
     assert widget.workspace_layout.bound_canvas is widget.reference_canvas
     qtbot.keyClicks(line, "Before reference switch")
     Image.new("RGB", (600, 400)).save(tmp_path / "c.png")

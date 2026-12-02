@@ -342,7 +342,7 @@
       <item row="5" column="0" rowspan="2">
        <widget class="QPushButton" name="pushButtonLoadPoints">
         <property name="toolTip">
-         <string>Load point file.</string>
+         <string>Load a project.</string>
         </property>
         <property name="text">
          <string>Load</string>
@@ -362,7 +362,7 @@
       <item row="5" column="2" rowspan="2">
        <widget class="QPushButton" name="pushButtonSave">
         <property name="toolTip">
-         <string>Save point file.</string>
+         <string>Save the project.</string>
         </property>
         <property name="text">
          <string>Save</string>
@@ -395,7 +395,7 @@
       <item row="7" column="0">
        <widget class="QPushButton" name="pushButtonImport">
         <property name="toolTip">
-         <string>Import classes and custom fields from existing point file.</string>
+         <string>Import classes and fields from another project.</string>
         </property>
         <property name="text">
          <string>Import</string>
@@ -428,7 +428,7 @@
       <item row="7" column="2">
        <widget class="QPushButton" name="pushButtonReset">
         <property name="toolTip">
-         <string>Reset point file.</string>
+         <string>Reset the project.</string>
         </property>
         <property name="text">
          <string>Reset</string>
@@ -510,7 +510,7 @@
       <item row="0" column="0" colspan="3">
        <widget class="QCheckBox" name="checkBoxImageFields">
         <property name="text">
-         <string>Hide Image Data / Custom Fields</string>
+         <string>Hide Image Data / Fields</string>
         </property>
        </widget>
       </item>

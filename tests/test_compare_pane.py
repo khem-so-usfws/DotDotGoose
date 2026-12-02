@@ -61,7 +61,7 @@ def test_compare_toggle_loads_one_reference_image(qtbot: Any, tmp_path: Path) ->
     assert widget.compare_pane.isHidden() is False
     assert widget.reference_canvas.current_image_name == second.name
     assert widget.reference_graphics_view.count_point_placement_enabled is True
-    assert widget.current_compare_label.text() == "CURRENT"
+    assert widget.current_compare_label.text() == "View 1"
     assert widget.current_pane.image_combo.toolTip() == first.name
 
 
@@ -102,28 +102,6 @@ def test_compare_defaults_to_1x2_when_no_preference_exists(qtbot: Any) -> None:
         else:
             settings.remove(setting_key)
         settings.sync()
-
-
-def test_make_reference_current_swaps_images(qtbot: Any, tmp_path: Path) -> None:
-    """Promoting Reference should preserve the former Current as Reference."""
-    first: Path = tmp_path / "IMG_2001.JPG"
-    second: Path = tmp_path / "IMG_2002.JPG"
-    _write_image(first)
-    _write_image(second)
-
-    widget: CentralWidget = CentralWidget()
-    qtbot.addWidget(widget)
-    widget.canvas.directory = str(tmp_path)
-    widget.canvas.points = {first.name: {}, second.name: {}}
-    widget.canvas.load_image(str(first))
-    widget.set_compare_enabled(True)
-
-    assert widget.reference_canvas.current_image_name == second.name
-    widget.make_reference_current()
-
-    assert widget.canvas.current_image_name == second.name
-    assert widget.reference_canvas.current_image_name == first.name
-    assert widget.compare_pane.selected_image() == first.name
 
 
 def test_hiding_compare_releases_reference_image_memory(

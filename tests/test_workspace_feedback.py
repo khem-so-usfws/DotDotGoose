@@ -12,7 +12,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 from ddg.central_graphics_view import InteractionMode
 from ddg.central_widget import CentralWidget
-from ddg.workspace_feedback import EnhancementDialog
+from ddg.workspace_feedback import EnhancePanel
 
 
 @pytest.fixture
@@ -62,27 +62,22 @@ def test_enhancement_is_independent_and_preserves_edits(
     view.rotate_view(True)
     view.scale(2, 2)
     before: QtGui.QTransform = QtGui.QTransform(view.transform())
-    dialog: EnhancementDialog = EnhancementDialog(
-        widget.workspace_feedback, widget.compare_pane, canvas
-    )
-    qtbot.addWidget(dialog)
-    dialog.show()
-    assert dialog.brightness.minimum() == dialog.contrast.minimum() == -100
-    dialog.brightness.setFocus()
-    dialog.brightness.selectAll()
-    qtbot.keyClicks(dialog.brightness, "-25")
-    qtbot.keyClick(dialog.brightness, QtCore.Qt.Key.Key_Return)
-    assert canvas.LUT[60] == 35
-    assert dialog.isVisible()
-    dialog.contrast.setFocus()
-    dialog.contrast.selectAll()
-    qtbot.keyClicks(dialog.contrast, "-50")
-    qtbot.keyClick(dialog.contrast, QtCore.Qt.Key.Key_Enter)
-    assert canvas.enhancements[dialog.image_path] == (-25, -50)
+    widget._set_last_active_view("reference")
+    panel: EnhancePanel = EnhancePanel(widget.workspace_feedback, widget)
+    panel.sync()
+    assert panel.isEnabled()
+    assert panel.target.text() == "View 2 · b.png"
+    assert panel.brightness.minimum() == panel.contrast.minimum() == -100
+    # Slider moves apply live after a short pause; there is no Apply step.
+    panel.brightness.setValue(-25)
+    qtbot.waitUntil(lambda: canvas.LUT[60] == 35, timeout=1000)
+    path: str = canvas.enhancement_key(str(canvas.image_cache["file_name"]))
+    panel.contrast.setValue(-50)
+    qtbot.waitUntil(lambda: canvas.enhancements[path] == (-25, -50), timeout=1000)
     assert canvas.LUT[60] != 35
-    dialog.contrast.setValue(0)
-    dialog.brightness.setValue(40)
-    dialog.apply()
+    panel.contrast.setValue(0)
+    panel.brightness.setValue(40)
+    panel.apply()
     assert canvas.LUT[60] == 100
     assert not view.navigator_image.isNull()
     assert view.navigator_path.endswith("b.png")
@@ -90,13 +85,47 @@ def test_enhancement_is_independent_and_preserves_edits(
     assert canvas.selection == [("Bird", point)]
     assert view.rotation_degrees == 90
     assert view.transform() == before
-    dialog.original.setChecked(True)
+    panel.original.setChecked(True)
     assert canvas.LUT[60] == 60
-    dialog.original.setChecked(False)
+    panel.original.setChecked(False)
     assert canvas.LUT[60] == 100
-    dialog.reset()
+    panel.reset()
     assert canvas.LUT[60] == 60
-    dialog.close()
+    assert canvas.enhancements[path] == (0, 0)
+
+
+def test_each_view_enhances_its_own_photo(workspace: CentralWidget, qtbot: Any) -> None:
+    """Each view's Enhance button adjusts that view, whichever view is active.
+
+    Args:
+        workspace: Visible test workspace.
+        qtbot: Qt interaction fixture.
+    """
+    widget: CentralWidget = workspace
+    panels: dict[Any, EnhancePanel] = widget.workspace_feedback.enhance_panels
+    first: EnhancePanel = panels[widget.current_pane]
+    second: EnhancePanel = panels[widget.compare_pane]
+    assert widget.current_pane.enhance_button.menu() is first.parentWidget()
+    widget._set_last_active_view("reference")
+    first.sync()
+    assert first.target.text() == "View 1 · a.png"
+    first.brightness.setValue(30)
+    first.apply()
+    assert widget.canvas.LUT[60] == 90
+    assert widget.reference_canvas.LUT[60] == 60
+    second.sync()
+    assert second.target.text() == "View 2 · b.png"
+    assert second.brightness.value() == 0
+    second.brightness.setValue(-30)
+    second.apply()
+    assert widget.reference_canvas.LUT[60] == 30
+    assert widget.canvas.LUT[60] == 90
+    first.sync()
+    assert first.brightness.value() == 30
+    # Opening a view's Enhance popup makes that view active.
+    widget._set_last_active_view("reference")
+    first.parentWidget().aboutToShow.emit()
+    assert widget._active_annotation_context()[1] is widget.graphicsView
 
 
 def test_view_and_enhancement_memory(workspace: CentralWidget, qtbot: Any) -> None:
@@ -127,7 +156,7 @@ def test_view_and_enhancement_memory(workspace: CentralWidget, qtbot: Any) -> No
         < 2
     )
     assert widget.canvas.LUT[60] == 90
-    widget.workspace_feedback.reset_view(view)
+    widget.current_pane.rotate_left_action.trigger()
     assert view.rotation_degrees == 0
 
 
@@ -198,7 +227,7 @@ def test_recovery_and_confirmed_save(workspace: CentralWidget, tmp_path: Path) -
 
 
 def test_selection_feedback_and_clear(workspace: CentralWidget) -> None:
-    """Selection controls report class counts and clear without deleting dots.
+    """Clearing a selection keeps the dots.
 
     Args:
         workspace: Visible test workspace.
@@ -206,11 +235,8 @@ def test_selection_feedback_and_clear(workspace: CentralWidget) -> None:
     canvas: Any = workspace.reference_canvas
     canvas.add_point(QtCore.QPointF(500, 400))
     canvas.select_points(QtCore.QRectF(490, 390, 20, 20))
-    workspace.workspace_feedback.refresh()
-    button: QtWidgets.QToolButton = workspace.workspace_feedback.selection_buttons[1]
-    assert button.text() == "1 selected"
-    assert button.toolTip() == "Bird: 1"
-    button.menu().actions()[2].trigger()
+    assert len(canvas.selection) == 1
+    workspace.workspace_feedback.clear_selection(canvas)
     assert not canvas.selection
     assert len(canvas.points["b.png"]["Bird"]) == 1
 
@@ -261,3 +287,28 @@ def test_grayscale_enhancement(workspace: CentralWidget, tmp_path: Path) -> None
         if isinstance(item, QtWidgets.QGraphicsPixmapItem)
     ]
     assert items[0].pixmap().toImage().pixelColor(50, 50).red() == 100
+
+
+def test_enhancement_memory_ignores_path_spelling(workspace: CentralWidget) -> None:
+    """Values persist when a redraw spells the photo path differently.
+
+    A folder load on Windows yields ``C:\\dir\\b.png`` while a redraw yields
+    ``C:\\dir/b.png``. ``dir/./b.png`` reproduces the mismatch on any platform.
+
+    Args:
+        workspace: Visible test workspace.
+    """
+    widget: CentralWidget = workspace
+    canvas: Any = widget.reference_canvas
+    widget._set_last_active_view("reference")
+    panel: EnhancePanel = EnhancePanel(widget.workspace_feedback, widget)
+    panel.sync()
+    panel.brightness.setValue(-25)
+    panel.contrast.setValue(-50)
+    panel.apply()
+    canvas.image_cache["file_name"] = canvas.directory + "/./b.png"
+    panel.sync()
+    assert (panel.brightness.value(), panel.contrast.value()) == (-25, -50)
+    panel.brightness.setValue(10)
+    panel.apply()
+    assert list(canvas.enhancements.values()) == [(10, -50)]

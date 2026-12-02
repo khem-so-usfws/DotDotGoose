@@ -110,12 +110,23 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
         self.horizontalSliderBrightness.valueChanged.connect(self.set_brightness)
         self.horizontalSliderContrast.valueChanged.connect(self.set_contrast)
 
-    def add_class(self):
-        class_name, ok = QtWidgets.QInputDialog.getText(self, self.tr('New Class'), self.tr('Class Name'))
-        if ok:
-            self.canvas.add_class(class_name)
-            self.display_classes()
-            self.display_count_tree()
+    def add_class(self) -> None:
+        """Add a class row and start editing its name in place."""
+        base: str = self.tr("New class")
+        class_name: str = base
+        number: int = 2
+        while class_name in self.canvas.classes:
+            class_name = f"{base} {number}"
+            number += 1
+        self.canvas.add_class(class_name)
+        self.display_classes()
+        self.display_count_tree()
+        row: int = self.canvas.classes.index(class_name)
+        self.tableWidgetClasses.selectRow(row)
+        item: QtWidgets.QTableWidgetItem | None = self.tableWidgetClasses.item(row, 0)
+        if item is not None:
+            self.tableWidgetClasses.setCurrentItem(item)
+            self.tableWidgetClasses.editItem(item)
 
     def display_grid(self, display):
         self.canvas.toggle_grid(display=display)
@@ -287,7 +298,12 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
 
     def import_metadata(self):
         if self.canvas.dirty_data_check():
-            file_name = QtWidgets.QFileDialog.getOpenFileName(self, self.tr('Select Points File'), self.canvas.directory, 'Point Files (*.pnt)')
+            file_name = QtWidgets.QFileDialog.getOpenFileName(
+                self,
+                self.tr("Load Project"),
+                self.canvas.directory,
+                "Project Files (*.pnt)",
+            )
             if file_name[0] != '':
                 self.canvas.import_metadata(file_name[0])
 
@@ -295,7 +311,12 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
         if self.canvas.image_change_allowed and not self.canvas.image_change_allowed():
             return
         if self.canvas.dirty_data_check():
-            file_name = QtWidgets.QFileDialog.getOpenFileName(self, self.tr('Select Points File'), self.canvas.directory, 'Point Files (*.pnt)')
+            file_name = QtWidgets.QFileDialog.getOpenFileName(
+                self,
+                self.tr("Load Project"),
+                self.canvas.directory,
+                "Project Files (*.pnt)",
+            )
             if file_name[0] != '':
                 self.canvas.load_points(file_name[0])
 
@@ -321,7 +342,7 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
             return
         msgBox = QtWidgets.QMessageBox()
         msgBox.setWindowTitle(self.tr('Warning'))
-        msgBox.setText(self.tr('You are about to clear all data'))
+        msgBox.setText(self.tr("This clears all points, classes, and fields."))
         msgBox.setInformativeText(self.tr('Do you want to continue?'))
         msgBox.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Cancel | QtWidgets.QMessageBox.StandardButton.Ok)
         msgBox.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Cancel)
@@ -331,15 +352,29 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
             self.display_classes()
             self.display_count_tree()
 
-    def reset_model(self):
+    def reset_model(self) -> None:
+        """Clear the Summary tree while keeping the user's column widths."""
+        header: QtWidgets.QHeaderView = self.treeView.header()
+        # Clearing the model resets header sections; remember a dragged width.
+        image_width: int | None = (
+            header.sectionSize(0) if self.model.columnCount() == 2 else None
+        )
         self.current_model_index = QtCore.QModelIndex()
         self.model.clear()
         self.model.setColumnCount(2)
         self.model.setHeaderData(0, QtCore.Qt.Orientation.Horizontal, self.tr('Image'))
         self.model.setHeaderData(1, QtCore.Qt.Orientation.Horizontal, self.tr('Count'))
         self.treeView.setExpandsOnDoubleClick(False)
-        self.treeView.header().setStretchLastSection(False)
-        self.treeView.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        # Both columns resize by dragging the header divider; Count fills the rest.
+        header.setStretchLastSection(True)
+        header.setMinimumSectionSize(40)
+        for column in (0, 1):
+            header.setSectionResizeMode(
+                column, QtWidgets.QHeaderView.ResizeMode.Interactive
+            )
+        if image_width is None or image_width <= header.minimumSectionSize():
+            image_width = max(140, self.treeView.viewport().width() - 70)
+        header.resizeSection(0, image_width)
         self.treeView.setTextElideMode(QtCore.Qt.TextElideMode.ElideMiddle)
 
     def remove_class(self):
@@ -348,8 +383,13 @@ class PointWidget(QtWidgets.QWidget, WIDGET):
             class_name = self.canvas.classes[indexes[0].row()]
             msgBox = QtWidgets.QMessageBox()
             msgBox.setWindowTitle(self.tr('Warning'))
-            msgBox.setText(self.tr('{} [{}] '.format(self.tr('You are about to remove class'), class_name)))
-            msgBox.setInformativeText(self.tr('Do you want to continue?'))
+            dots: int = sum(
+                len(classes.get(class_name, []))
+                for classes in self.canvas.points.values()
+            )
+            msgBox.setText(
+                self.tr("Delete class {} and its {} points?").format(class_name, dots)
+            )
             msgBox.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Cancel | QtWidgets.QMessageBox.StandardButton.Ok)
             msgBox.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Cancel)
             response = msgBox.exec()

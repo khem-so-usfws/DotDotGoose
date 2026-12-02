@@ -183,32 +183,22 @@ class Canvas(QtWidgets.QGraphicsScene):
             point: Source-image coordinate for the new count point.
         """
         if self.current_image_name is not None and self.current_class_name is not None:
-            if (
+            # A status notice instead of a dialog keeps counting uninterrupted;
+            # Ctrl+Z removes the point if it was a mistake.
+            outside: bool = (
                 self.point_is_outside_count_region(point)
                 and self.warn_outside_count_region_point_enabled()
-            ):
-                response: QtWidgets.QMessageBox.StandardButton = (
-                    QtWidgets.QMessageBox.question(
-                        self.parent(),
-                        self.tr("Point Outside Count Region"),
-                        self.tr(
-                            "This point is outside the defined count region. "
-                            "Add it anyway?"
-                        ),
-                        QtWidgets.QMessageBox.StandardButton.Yes
-                        | QtWidgets.QMessageBox.StandardButton.No,
-                        QtWidgets.QMessageBox.StandardButton.No,
-                    )
-                )
-                if response != QtWidgets.QMessageBox.StandardButton.Yes:
-                    return
-
+            )
             if self.current_class_name not in self.points[self.current_image_name]:
                 self.points[self.current_image_name][self.current_class_name] = []
             self.points[self.current_image_name][self.current_class_name].append(point)
             self.display_points()
             self.update_point_count.emit(self.current_image_name, self.current_class_name, len(self.points[self.current_image_name][self.current_class_name]))
             self.dirty = True
+            if outside:
+                self.status_message.emit(
+                    self.tr("Point added outside the count region · Ctrl+Z to undo")
+                )
             event: HistoryEvent = (
                 "add",
                 self.current_image_name,
@@ -625,7 +615,7 @@ class Canvas(QtWidgets.QGraphicsScene):
         self.display_points()
 
     def warn_outside_count_region_point_enabled(self) -> bool:
-        """Return whether DDG should warn before adding an outside point."""
+        """Return whether DDG should notify after adding an outside point."""
         settings: QtCore.QSettings = QtCore.QSettings("AMNH", "DotDotGoose")
         value: object = settings.value(
             "annotations/count_region/warn_outside_point", True
@@ -1745,12 +1735,24 @@ class Canvas(QtWidgets.QGraphicsScene):
             refresh_mask=False, refresh_points=False
         )
 
+    def image_rect(self) -> QtCore.QRectF:
+        """Return the displayed photo's extent in source pixels.
+
+        Returns:
+            Photo rectangle, or the scene's item bounds when no photo is decoded.
+        """
+        data: Any = self.image_cache.get("data")
+        if self.current_image_name and data is not None:
+            return QtCore.QRectF(0.0, 0.0, float(data.shape[1]), float(data.shape[0]))
+        return self.itemsBoundingRect()
+
     def display_grid(self):
         self.clear_grid()
         if self.current_image_name and self.show_grid:
             grid_color = QtGui.QColor(self.ui['grid']['color'][0], self.ui['grid']['color'][1], self.ui['grid']['color'][2])
             grid_size = self.ui['grid']['size']
-            rect = self.itemsBoundingRect()
+            # The photo's own extent; annotations and labels can reach past it.
+            rect = self.image_rect()
             brush = QtGui.QBrush(grid_color, QtCore.Qt.BrushStyle.SolidPattern)
             pen = QtGui.QPen(brush, 1)
             for x in range(grid_size, int(rect.width()), grid_size):
@@ -2006,14 +2008,14 @@ class Canvas(QtWidgets.QGraphicsScene):
         self.metadata_imported.emit()
         if kept:
             self.status_message.emit(
-                self.tr("Kept classes with existing dots: {}").format(", ".join(kept))
+                self.tr("Kept classes with existing points: {}").format(", ".join(kept))
             )
 
     def load_directory(self, directory: str) -> None:
-        """Register every supported photo in the working folder.
+        """Register every supported image in the working directory.
 
         Args:
-            directory: Working folder path.
+            directory: Working directory path.
         """
         self.directory = directory
         self.directory_set.emit(self.directory)
@@ -2036,7 +2038,12 @@ class Canvas(QtWidgets.QGraphicsScene):
             if self.directory == '' or self.directory == directory:
                 self.load_directory(directory)
             else:
-                QtWidgets.QMessageBox.warning(self.parent(), self.tr('Warning'), self.tr('Working directory already set. Load canceled.'), QtWidgets.QMessageBox.StandardButton.Ok)
+                QtWidgets.QMessageBox.warning(
+                    self.parent(),
+                    self.tr("Warning"),
+                    self.tr("A working directory is already open. Nothing was loaded."),
+                    QtWidgets.QMessageBox.StandardButton.Ok,
+                )
         else:
             base_path = os.path.split(peek)[0]
             for entry in drop_list:
@@ -2046,13 +2053,22 @@ class Canvas(QtWidgets.QGraphicsScene):
                 message = ''
                 if os.path.isdir(file_name):
                     error = True
-                    message = self.tr('Mix of files and directories detected. Load canceled.')
+                    message = self.tr(
+                        "Drop either images or one directory, not both. "
+                        "Nothing was loaded."
+                    )
                 if base_path != path:
                     error = True
-                    message = self.tr('Files from multiple directories detected. Load canceled.')
+                    message = self.tr(
+                        "The images come from more than one directory. "
+                        "Nothing was loaded."
+                    )
                 if self.directory != '' and self.directory != path:
                     error = True
-                    message = self.tr('Image originated outside current working directory. Load canceled.')
+                    message = self.tr(
+                        "The image is outside the working directory. "
+                        "Nothing was loaded."
+                    )
                 if error:
                     QtWidgets.QMessageBox.warning(self.parent(), self.tr('Warning'), message, QtWidgets.QMessageBox.StandardButton.Ok)
                     return None
@@ -2134,7 +2150,9 @@ class Canvas(QtWidgets.QGraphicsScene):
                 if not redraw:
                     brightness: int
                     contrast: int
-                    brightness, contrast = self.enhancements.get(file_name, (0, 0))
+                    brightness, contrast = self.enhancements.get(
+                        self.enhancement_key(file_name), (0, 0)
+                    )
                     self.generate_lookup_table(brightness, contrast)
                 if array.shape[0] > 10000 or array.shape[1] > 10000:
                     self.image_loading.emit(True, redraw)
@@ -2217,7 +2235,7 @@ class Canvas(QtWidgets.QGraphicsScene):
                     self.tr("File Not Found"),
                     "{} {}".format(
                         self.current_image_name,
-                        self.tr("is not in the same folder as the point file."),
+                        self.tr("is not in the same directory as the project file."),
                     ),
                 )
                 if not redraw:
@@ -2298,7 +2316,7 @@ class Canvas(QtWidgets.QGraphicsScene):
             selection: PhotoSelection = selection_from_project(record)
         except ValueError:
             self.status_message.emit(
-                self.tr("The saved photo selection was invalid and was not applied.")
+                self.tr("The saved image selection was invalid and was not applied.")
             )
             return None
         present: tuple[str, ...] = tuple(
@@ -2308,13 +2326,13 @@ class Canvas(QtWidgets.QGraphicsScene):
         )
         if not present:
             self.status_message.emit(
-                self.tr("None of the saved selected photos were found.")
+                self.tr("None of the saved selected images were found.")
             )
             return None
         if present != selection.names:
             missing: int = len(selection.names) - len(present)
             self.status_message.emit(
-                self.tr("{} saved selected photos were not found.").format(missing)
+                self.tr("{} saved selected images were not found.").format(missing)
             )
             selection = PhotoSelection(
                 present, selection.source, selection.description, selection.baseline
@@ -2436,6 +2454,21 @@ class Canvas(QtWidgets.QGraphicsScene):
 
         self.redo_queue.append(event)
         return False
+
+    @staticmethod
+    def enhancement_key(path: str) -> str:
+        """Return the one spelling of a photo path used for enhancement memory.
+
+        Redraws rebuild a photo's path with ``/`` while folder loads on Windows
+        use ``\\``, so keys use the platform's normalized form.
+
+        Args:
+            path: Photo path in any separator style.
+
+        Returns:
+            Normalized path.
+        """
+        return os.path.normpath(path)
 
     def redraw_image(self):
         if self.directory != '':
@@ -2622,17 +2655,39 @@ class Canvas(QtWidgets.QGraphicsScene):
         Returns:
             Whether the project was saved.
         """
-        file_name = QtWidgets.QFileDialog.getSaveFileName(self.parent(), self.tr('Save Points'), os.path.join(self.directory, 'untitled.pnt'), 'Point Files (*.pnt)')
+        file_name = QtWidgets.QFileDialog.getSaveFileName(
+            self.parent(),
+            self.tr("Save Project"),
+            os.path.join(self.directory, "untitled.pnt"),
+            "Project Files (*.pnt)",
+        )
         if file_name[0] == '':
             return False
         if override is False and self.directory != os.path.split(file_name[0])[0]:
-            QtWidgets.QMessageBox.warning(self.parent(), self.tr('ERROR'), self.tr('You are attempting to save the pnt file outside of the working directory. Operation canceled. POINT DATA NOT SAVED.'), QtWidgets.QMessageBox.StandardButton.Ok)
+            QtWidgets.QMessageBox.warning(
+                self.parent(),
+                self.tr("Project Not Saved"),
+                self.tr(
+                    "Save the project file in the working directory. "
+                    "The project was not saved."
+                ),
+                QtWidgets.QMessageBox.StandardButton.Ok,
+            )
             return False
         if self.save_points(file_name[0]) is False:
             msg_box = QtWidgets.QMessageBox()
-            msg_box.setWindowTitle(self.tr('ERROR'))
-            msg_box.setText(self.tr('Save Failed!'))
-            msg_box.setInformativeText(self.tr('It appears you cannot save your pnt file in the working directory, possibly due to permissions.\n\nEither change the permissions on the folder or click the SAVE button and select another location outside of the working directory. Remember to copy of the pnt file back into the current working directory.'))
+            msg_box.setWindowTitle(self.tr("Save Failed"))
+            msg_box.setText(
+                self.tr("The project could not be saved in the working directory.")
+            )
+            msg_box.setInformativeText(
+                self.tr(
+                    "This is often a permissions issue.\n\n"
+                    "Change the directory permissions, or click Save to choose a "
+                    "location outside the working directory. Copy the project "
+                    "file back into the working directory afterward."
+                )
+            )
             msg_box.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Cancel)
             msg_box.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Save)
             response = msg_box.exec()

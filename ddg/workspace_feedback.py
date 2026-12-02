@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-from collections import Counter
 from datetime import datetime
 from time import monotonic
 from pathlib import Path
@@ -14,118 +13,161 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 from .canvas import Canvas
 from .central_graphics_view import CentralGraphicsView, InteractionMode
-from .compare_pane import ComparePane
+from .compare_pane import ComparePane, unfinished_notice
 
 if TYPE_CHECKING:
     from .central_widget import CentralWidget
     from .workspace_controls import WorkspaceControls
 
 
-class EnhancementDialog(QtWidgets.QDialog):
-    """Apply display adjustments to one explicitly named pane."""
+class EnhancePanel(QtWidgets.QWidget):
+    """Live brightness and contrast for the photo in one view.
+
+    Values apply as the sliders move (coalesced to one redraw per pause), so
+    there is no Apply step.  Each view's Enhance button owns a panel bound to
+    that view; a panel without a bound view follows the active view.
+    """
 
     def __init__(
-        self, owner: WorkspaceFeedback, pane: ComparePane, canvas: Canvas
+        self,
+        owner: WorkspaceFeedback,
+        parent: QtWidgets.QWidget,
+        pane: ComparePane | None = None,
     ) -> None:
-        """Build controls for the pane's currently loaded image.
+        """Build the sliders, Show Original, and Reset.
 
         Args:
-            owner: Workspace coordinator.
-            pane: Target image pane.
-            canvas: Target scene.
+            owner: Workspace coordinator that performs the redraw.
+            parent: Owner widget, usually the view's Enhance popup menu.
+            pane: View the panel adjusts, or None to follow the active view.
         """
-        super().__init__(pane)
+        super().__init__(parent)
         self.owner: WorkspaceFeedback = owner
-        self.pane: ComparePane = pane
-        self.canvas: Canvas = canvas
-        self.image_path: str = str(canvas.image_cache["file_name"])
-        self.setWindowTitle(f"Enhance {pane.label.text().title()}")
+        self.pane: ComparePane | None = pane
         layout: QtWidgets.QFormLayout = QtWidgets.QFormLayout(self)
-        self.brightness: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
-        self.brightness.setRange(-100, 128)
-        self.contrast: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
-        self.contrast.setRange(-100, 100)
-        values: tuple[int, int] = canvas.enhancements.get(self.image_path, (0, 0))
-        self.brightness.setValue(values[0])
-        self.contrast.setValue(values[1])
+        layout.setContentsMargins(10, 8, 10, 8)
+        self.target: QtWidgets.QLabel = QtWidgets.QLabel(self)
+        layout.addRow(self.target)
+        self.brightness: QtWidgets.QSlider = self._slider(-100, 128)
+        self.contrast: QtWidgets.QSlider = self._slider(-100, 100)
         layout.addRow("Brightness", self.brightness)
         layout.addRow("Contrast", self.contrast)
-        self.original: QtWidgets.QCheckBox = QtWidgets.QCheckBox("Show original", self)
-        layout.addRow(self.original)
-        buttons: QtWidgets.QDialogButtonBox = QtWidgets.QDialogButtonBox(self)
-        apply_button: QtWidgets.QPushButton = buttons.addButton(
-            "Apply", QtWidgets.QDialogButtonBox.ButtonRole.ApplyRole
-        )
-        reset_button: QtWidgets.QPushButton = buttons.addButton(
-            "Reset", QtWidgets.QDialogButtonBox.ButtonRole.ResetRole
-        )
-        buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Close)
-        for button in buttons.buttons():
-            button.setAutoDefault(False)
-        apply_button.setDefault(True)
-        buttons.rejected.connect(self.close)
-        apply_button.clicked.connect(self.apply)
-        reset_button.clicked.connect(self.reset)
-        self.original.toggled.connect(self.preview)
-        layout.addRow(buttons)
-        canvas.image_loaded.connect(self.image_changed)
+        self.original: QtWidgets.QCheckBox = QtWidgets.QCheckBox("Show Original", self)
+        reset: QtWidgets.QPushButton = QtWidgets.QPushButton("Reset", self)
+        reset.setAutoDefault(False)
+        row: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        row.addWidget(self.original)
+        row.addStretch(1)
+        row.addWidget(reset)
+        layout.addRow(row)
+        # Large photos redraw slowly; apply once the slider pauses.
+        self.timer: QtCore.QTimer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(120)
+        self.timer.timeout.connect(self.apply)
+        self.brightness.valueChanged.connect(lambda _value: self.timer.start())
+        self.contrast.valueChanged.connect(lambda _value: self.timer.start())
+        self.original.toggled.connect(lambda _checked: self.preview())
+        reset.clicked.connect(self.reset)
 
-    def image_changed(self, directory: str, name: str) -> None:
-        """Close adjustments when their target image changes.
+    def _slider(self, minimum: int, maximum: int) -> QtWidgets.QSlider:
+        """Create one adjustment slider.
 
         Args:
-            directory: Image directory.
-            name: Image basename.
+            minimum: Lowest value.
+            maximum: Highest value.
+
+        Returns:
+            Horizontal slider with a neutral value of 0.
         """
-        if os.path.join(directory, name) != self.image_path:
-            self.close()
+        slider: QtWidgets.QSlider = QtWidgets.QSlider(
+            QtCore.Qt.Orientation.Horizontal, self
+        )
+        slider.setRange(minimum, maximum)
+        slider.setMinimumWidth(180)
+        return slider
+
+    def active(self) -> tuple[ComparePane, Canvas] | None:
+        """Return the panel's view and scene when that view shows a photo."""
+        view: CentralGraphicsView = (
+            self.pane.graphics_view
+            if self.pane is not None
+            else self.owner.widget._active_annotation_context()[1]
+        )
+        for pane, canvas in self.owner.panes:
+            if pane.graphics_view is view and canvas.current_image_name:
+                return pane, canvas
+        return None
+
+    @staticmethod
+    def photo_key(canvas: Canvas) -> str:
+        """Return the enhancement-memory key of a scene's displayed photo.
+
+        Args:
+            canvas: Scene showing the photo.
+
+        Returns:
+            Normalized photo path.
+        """
+        return canvas.enhancement_key(str(canvas.image_cache["file_name"]))
+
+    def sync(self) -> None:
+        """Show the active view's stored values without redrawing."""
+        target: tuple[ComparePane, Canvas] | None = self.active()
+        self.setEnabled(target is not None)
+        values: tuple[int, int] = (0, 0)
+        if target is not None:
+            pane, canvas = target
+            values = canvas.enhancements.get(self.photo_key(canvas), (0, 0))
+            self.target.setText(f"{pane.label.text()} · {canvas.current_image_name}")
+        else:
+            self.target.setText("No image in the active view")
+        for slider, value in ((self.brightness, values[0]), (self.contrast, values[1])):
+            blocker: QtCore.QSignalBlocker = QtCore.QSignalBlocker(slider)
+            slider.setValue(value)
+            del blocker
+        blocker = QtCore.QSignalBlocker(self.original)
+        self.original.setChecked(False)
+        del blocker
 
     def apply(self) -> None:
-        """Apply both values together to avoid repeated large-image redraws."""
-        if self.pane.graphics_view.has_annotation_draft():
-            self.owner.notice = (
-                "Finish (Enter) or cancel (Esc) the shape before enhancing."
-            )
-            self.owner.refresh()
+        """Store and draw the slider values on the active view's photo."""
+        target: tuple[ComparePane, Canvas] | None = self.active()
+        if target is None:
             return
-        self.brightness.interpretText()
-        self.contrast.interpretText()
-        self.canvas.enhancements[self.image_path] = (
-            self.brightness.value(),
-            self.contrast.value(),
-        )
+        pane, canvas = target
+        path: str = self.photo_key(canvas)
+        values: tuple[int, int] = (self.brightness.value(), self.contrast.value())
+        if (
+            canvas.enhancements.get(path, (0, 0)) == values
+            and not self.original.isChecked()
+        ):
+            return
+        canvas.enhancements[path] = values
         blocker: QtCore.QSignalBlocker = QtCore.QSignalBlocker(self.original)
         self.original.setChecked(False)
         del blocker
-        self.preview()
+        self.owner.adjust_image(pane, canvas, values)
 
     def reset(self) -> None:
-        """Restore neutral display settings for this image."""
-        self.brightness.setValue(0)
-        self.contrast.setValue(0)
+        """Return the active view's photo to its original pixels."""
+        for slider in (self.brightness, self.contrast):
+            slider.setValue(0)
+        self.timer.stop()
         self.apply()
 
     def preview(self) -> None:
-        """Temporarily compare original pixels with the applied adjustments."""
+        """Temporarily show original pixels while Show Original is checked."""
+        target: tuple[ComparePane, Canvas] | None = self.active()
+        if target is None:
+            return
+        pane, canvas = target
         values: tuple[int, int] = (
             (0, 0)
             if self.original.isChecked()
-            else self.canvas.enhancements.get(self.image_path, (0, 0))
+            else canvas.enhancements.get(self.photo_key(canvas), (0, 0))
         )
-        self.owner.adjust_image(self.pane, self.canvas, values)
-
-    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        """Restore the enhanced display when an original preview is closed.
-
-        Args:
-            event: Dialog close event.
-        """
-        if (
-            self.original.isChecked()
-            and self.canvas.image_cache["file_name"] == self.image_path
-        ):
-            self.original.setChecked(False)
-        super().closeEvent(event)
+        self.owner.adjust_image(pane, canvas, values)
 
 
 class WorkspaceFeedback(QtCore.QObject):
@@ -143,6 +185,8 @@ class WorkspaceFeedback(QtCore.QObject):
         self.transfer_mode: InteractionMode | None = None
         self.last_tool_view: CentralGraphicsView | None = None
         self.notice: str = ""
+        self.notice_timer: QtCore.QTimer = QtCore.QTimer(self)
+        self.notice_timer.setSingleShot(True)
         self.last_save: str = ""
         self.save_notice_until: float = 0.0
         self.save_error: bool = False
@@ -151,49 +195,16 @@ class WorkspaceFeedback(QtCore.QObject):
             tuple[int, str], tuple[QtGui.QTransform, QtCore.QPointF, int]
         ] = {}
         self.paths: dict[int, str] = {}
-        self.dialogs: list[EnhancementDialog] = []
         self.panes: tuple[tuple[ComparePane, Canvas], ...] = tuple(
             widget.image_panes.values()
         )
-        self.labels: list[QtWidgets.QLabel] = []
-        self.selection_buttons: list[QtWidgets.QToolButton] = []
-        # Enhancement now lives with its image, rather than in the shared sidebar.
+        # Each view has its own Enhance button with live sliders.
         widget.point_widget.groupBox.hide()
+        self.enhance_panels: dict[ComparePane, EnhancePanel] = {}
+        for pane, _canvas in self.panes:
+            self.add_enhance_button(pane)
         for pane, canvas in self.panes:
             view: CentralGraphicsView = pane.graphics_view
-            enhance: QtWidgets.QPushButton = QtWidgets.QPushButton("Enhance", pane)
-            enhance.setToolTip("Adjust brightness and contrast for this pane")
-            pane.layout().itemAt(1).layout().addWidget(enhance)
-            enhance.clicked.connect(
-                lambda _checked=False, p=pane, c=canvas: self.enhance(p, c)
-            )
-            label: QtWidgets.QLabel = QtWidgets.QLabel(pane)
-            label.setWordWrap(True)
-            label.setMinimumWidth(0)
-            label.setFixedHeight(label.fontMetrics().height() * 2 + 4)
-            label.hide()
-            selection: QtWidgets.QToolButton = QtWidgets.QToolButton(pane)
-            selection.setPopupMode(
-                QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup
-            )
-            menu: QtWidgets.QMenu = QtWidgets.QMenu(selection)
-            menu.addAction(
-                "Move dots by pixel offset…", lambda p=pane: self.move_selection(p)
-            )
-            menu.addAction("Delete selected dots", canvas.delete_selected_points)
-            menu.addAction(
-                "Clear dot selection", lambda c=canvas: self.clear_selection(c)
-            )
-            selection.setMenu(menu)
-            selection.setFixedWidth(
-                selection.fontMetrics().horizontalAdvance("9999 dots") + 26
-            )
-            pane.layout().itemAt(1).layout().addWidget(selection)
-            pane.overflow_menu.addAction(
-                "Reset view", lambda v=view: self.reset_view(v)
-            )
-            self.labels.append(label)
-            self.selection_buttons.append(selection)
             canvas.image_about_to_change.connect(lambda v=view: self.remember(v))
             canvas.image_loaded.connect(
                 lambda directory, name, v=view: self.restore(v, directory, name)
@@ -205,21 +216,16 @@ class WorkspaceFeedback(QtCore.QObject):
         self.save_label: QtWidgets.QLabel = QtWidgets.QLabel(widget)
         self.save_label.setWordWrap(False)
         self.save_label.hide()
-        self.save_label.setToolTip(
-            "Point and field edits require Save. Native annotations save immediately. "
-            "Recovery files can be opened like other .pnt files from the same image folder."
-        )
         self.recover_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
             widget.point_widget
         )
         self.recover_button.setText("Recover…")
-        self.recover_button.setToolTip("Open recovery snapshots or their folder")
         self.recover_button.setIcon(QtGui.QIcon("icons:recover.svg"))
         self.recover_button.setIconSize(widget.point_widget.pushButtonSave.iconSize())
         self.recover_button.setStyleSheet("text-align: left;")
         recovery_menu: QtWidgets.QMenu = QtWidgets.QMenu(self.recover_button)
-        recovery_menu.addAction("Open recovery snapshot…", self.recover)
-        recovery_menu.addAction("Open recovery folder", self.open_recovery_folder)
+        recovery_menu.addAction("Open Recovery Snapshot…", self.recover)
+        recovery_menu.addAction("Open Recovery Directory", self.open_recovery_folder)
         recovery_menu.aboutToShow.connect(self.update_recovery_menu)
         self.recover_button.setMenu(recovery_menu)
         widget.point_widget.gridLayout_4.addWidget(self.recover_button, 7, 1)
@@ -232,34 +238,6 @@ class WorkspaceFeedback(QtCore.QObject):
         self.recovery_timer.timeout.connect(self.write_recovery)
         self.recovery_timer.start(120000)
         self.refresh()
-
-    def enhance(self, pane: ComparePane, canvas: Canvas) -> None:
-        """Open one adjustment dialog for a loaded pane.
-
-        Args:
-            pane: Target pane.
-            canvas: Corresponding image scene.
-        """
-        if not canvas.current_image_name:
-            return
-        for dialog in self.dialogs:
-            if dialog.canvas is canvas and dialog.isVisible():
-                dialog.raise_()
-                return
-        dialog: EnhancementDialog = EnhancementDialog(self, pane, canvas)
-        self.dialogs.append(dialog)
-        dialog.finished.connect(lambda _result, d=dialog: self.close_dialog(d))
-        dialog.show()
-
-    def close_dialog(self, dialog: EnhancementDialog) -> None:
-        """Release a finished adjustment dialog and its scene signal connections.
-
-        Args:
-            dialog: Dialog being closed.
-        """
-        if dialog in self.dialogs:
-            self.dialogs.remove(dialog)
-        dialog.deleteLater()
 
     def adjust_image(
         self, pane: ComparePane, canvas: Canvas, values: tuple[int, int]
@@ -348,16 +326,6 @@ class WorkspaceFeedback(QtCore.QObject):
         if self.paths.get(id(view)) == path and view.transform() == state[0]:
             view.centerOn(state[1])
 
-    @staticmethod
-    def reset_view(view: CentralGraphicsView) -> None:
-        """Reset one pane's rotation and fit the full image.
-
-        Args:
-            view: Target view.
-        """
-        view.rotation_degrees = 0
-        view.fit_image()
-
     def tool_changed(self, view: CentralGraphicsView, mode: str) -> None:
         """Remember the last drawing tool for a direct handoff between panes.
 
@@ -395,9 +363,15 @@ class WorkspaceFeedback(QtCore.QObject):
             return
         if source.line_points or source.polygon_points:
             target.annotation_target_blocked = True
-            self.notice = (
-                "Unfinished shape in other pane: Enter to finish there, Esc to cancel."
+            label: str = next(
+                (
+                    pane.label.text()
+                    for pane, _c in self.panes
+                    if pane.graphics_view is source
+                ),
+                "another view",
             )
+            self.notice = unfinished_notice(label)
             self.refresh()
             return
         mode: InteractionMode = self.transfer_mode
@@ -405,16 +379,51 @@ class WorkspaceFeedback(QtCore.QObject):
         self.widget._handoff_annotation_tool(target)
         self.widget._start_annotation_mode_on_view(target, mode)
 
-    def move_selection(self, pane: ComparePane) -> None:
-        """Route the existing move dialog to its explicitly chosen pane.
+    def add_enhance_button(self, pane: ComparePane) -> None:
+        """Give a view an Enhance button whose popup adjusts that view.
 
         Args:
-            pane: Owner of the selected dots.
+            pane: View receiving the button.
         """
-        for name, (viewer, _canvas) in self.widget.image_panes.items():
-            if viewer is pane and self.widget._set_last_active_view(name):
-                self.widget.move_selected_dots()
-                return
+        menu: QtWidgets.QMenu = QtWidgets.QMenu(pane)
+        panel: EnhancePanel = EnhancePanel(self, menu, pane)
+        holder: QtWidgets.QWidgetAction = QtWidgets.QWidgetAction(menu)
+        holder.setDefaultWidget(panel)
+        menu.addAction(holder)
+        menu.aboutToShow.connect(pane.graphics_view.view_activated.emit)
+        menu.aboutToShow.connect(panel.sync)
+        action: QtGui.QAction = QtGui.QAction(self.tr("Enhance"), pane)
+        pane.enhance_action = action
+        pane.enhance_button = pane.add_control(action, menu)
+        self.enhance_panels[pane] = panel
+
+    def flash(self, message: str, duration: int = 6000) -> None:
+        """Show a short notice in the status bar, then clear it.
+
+        Args:
+            message: Notice text.
+            duration: Milliseconds before the notice clears.
+        """
+        self.notice = message
+        self.refresh()
+        # An owned timer dies with the workspace, unlike a bare singleShot.
+        self.notice_timer.stop()
+        try:
+            self.notice_timer.timeout.disconnect()
+        except TypeError:
+            pass
+        self.notice_timer.timeout.connect(lambda: self.clear_notice(message))
+        self.notice_timer.start(duration)
+
+    def clear_notice(self, message: str) -> None:
+        """Clear a flashed notice unless a newer one replaced it.
+
+        Args:
+            message: Notice that was flashed.
+        """
+        if self.notice == message:
+            self.notice = ""
+            self.refresh()
 
     @staticmethod
     def clear_selection(canvas: Canvas) -> None:
@@ -446,70 +455,15 @@ class WorkspaceFeedback(QtCore.QObject):
         if self.controls is not None:
             self.controls.refresh()
             return
-        if not self.labels:
-            return
-        for index, (pane, canvas) in enumerate(self.panes):
-            view: CentralGraphicsView = pane.graphics_view
+        # Without shared controls (standalone widget), only mark the active view.
+        for index, (pane, _canvas) in enumerate(self.panes):
             active: bool = (index == 1) == (
                 self.widget._last_active_view_name == "reference"
             )
-            style: str = (
-                f"QFrame#{pane.objectName()} {{ border: {'2px solid #438ac7' if active else '2px solid palette(mid)'}; }}"
-            )
+            color: str = "#438ac7" if active else "palette(mid)"
+            style: str = f"QFrame#{pane.objectName()} {{ border: 2px solid {color}; }}"
             if pane.styleSheet() != style:
                 pane.setStyleSheet(style)
-            # Only active-state changes update styles, avoiding layout churn.
-            mode: str = view.interaction_mode.value
-            names: dict[str, str] = {
-                "count": "Count",
-                "point": "Draw landmark",
-                "line": "Draw cutline",
-                "polygon": "Draw count region",
-                "select": "Edit annotation",
-            }
-            tool: str = names.get(mode, mode.title())
-            if self.widget._pending_compare_annotation_mode is not None:
-                tool = (
-                    "Draw "
-                    + self.widget._pending_compare_annotation_mode.value
-                    + " · click any pane"
-                )
-            transferring: bool = (
-                self.widget._pending_compare_annotation_mode is None
-                and self.transfer_mode is not None
-                and self.last_tool_view is not None
-                and self.last_tool_view is not view
-            )
-            if transferring:
-                if (
-                    self.last_tool_view.line_points
-                    or self.last_tool_view.polygon_points
-                ):
-                    tool = "Finish or cancel shape in other pane"
-                else:
-                    tool = (
-                        names.get(self.transfer_mode.value, "Draw")
-                        + " · click to start"
-                    )
-            if (
-                mode == "count"
-                and not transferring
-                and self.widget._pending_compare_annotation_mode is None
-            ):
-                tool += " · " + (
-                    self.widget.canvas.current_class_name or "Choose a class"
-                )
-            vertices: int = len(view.line_points) + len(view.polygon_points)
-            if vertices:
-                tool += f" · {vertices} vertices · Enter finish / Esc cancel"
-            self.labels[index].setText(tool)
-            counts: Counter[str] = Counter(name for name, _point in canvas.selection)
-            button: QtWidgets.QToolButton = self.selection_buttons[index]
-            button.setText(f"{len(canvas.selection)} selected")
-            button.setEnabled(bool(canvas.selection))
-            button.setToolTip(
-                "\n".join(f"{name}: {count}" for name, count in sorted(counts.items()))
-            )
         dirty: bool = self.widget.canvas.dirty
         state: str = "Unsaved changes" if dirty else "No unsaved point/field changes"
         if self.save_error:
@@ -572,7 +526,7 @@ class WorkspaceFeedback(QtCore.QObject):
         if directory and not QtGui.QDesktopServices.openUrl(
             QtCore.QUrl.fromLocalFile(directory)
         ):
-            self.notice = "Could not open the recovery folder."
+            self.notice = "Could not open the recovery directory."
             self.refresh()
 
     def update_recovery_menu(self) -> None:
@@ -590,12 +544,12 @@ class WorkspaceFeedback(QtCore.QObject):
                 "%Y-%m-%d %H:%M:%S"
             )
             if latest
-            else "No recovery snapshot in the current image folder"
+            else "No recovery snapshot in the current image directory"
         )
         menu: QtWidgets.QMenu = self.recover_button.menu()
         menu.setToolTipsVisible(True)
         menu.actions()[0].setText(
-            "Open recovery snapshot…"
+            "Open Recovery Snapshot…"
             + (
                 " ("
                 + datetime.fromtimestamp(latest.stat().st_mtime).strftime("%H:%M")

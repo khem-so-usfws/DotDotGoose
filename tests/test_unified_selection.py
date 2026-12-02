@@ -1,4 +1,4 @@
-"""End-to-end unified selection, movement, deletion, and Compare controls."""
+"""End-to-end unified selection, movement, deletion, and the Views menu."""
 
 from __future__ import annotations
 
@@ -15,39 +15,83 @@ from ddg.shape_editor import ShapeTool
 from test_workspace_controls import window  # noqa: F401
 
 
-def test_compare_split_button(window: MainWindow, qtbot: Any) -> None:
-    """Compare visibility and layout controls share the existing View actions.
+def views_menu_actions(window: MainWindow) -> dict[str, QtGui.QAction]:
+    """Return the Views menu's actions, including submenus, by their text.
+
+    Args:
+        window: Real application window.
+
+    Returns:
+        Actions keyed by "Arrange/Row" style paths for submenu entries.
+    """
+    menu: QtWidgets.QMenu = window.views_menu
+    menu.aboutToShow.emit()
+    found: dict[str, QtGui.QAction] = {}
+    for action in menu.actions():
+        submenu: QtWidgets.QMenu | None = action.menu()
+        if submenu is None:
+            found[action.text()] = action
+            continue
+        for item in submenu.actions():
+            found[f"{submenu.title()}/{item.text()}"] = item
+    return found
+
+
+def test_views_menu_counts_arrange_and_reopen(window: MainWindow, qtbot: Any) -> None:
+    """One Views menu sets the view count, arrangement, and reopens views.
 
     Args:
         window: Real application window.
         qtbot: Qt interaction fixture.
     """
-    controls: Any = window.workspace_controls
     widget: Any = window.centralWidget()
-    button: QtWidgets.QToolButton = controls.compare_button
-    assert button.isVisible()
-    assert button.isChecked()
-    assert button.defaultAction() is window.compare_action
-    assert button.text() == "Panes"
-    assert window.compare_1x2_action in button.menu().actions()
-    assert window.compare_2x1_action in button.menu().actions()
-    window.compare_2x1_action.trigger()
-    assert widget.compare_layout() == "2x1"
-    button.click()
+    workspace: Any = widget.image_workspace
+    assert window.views_button.menu() is window.views_menu
+    actions: dict[str, QtGui.QAction] = views_menu_actions(window)
+    assert [name for name in actions if "/" not in name and name] == [
+        "1 View",
+        "2 Views",
+        "3 Views",
+        "4 Views",
+    ]
+    assert actions["2 Views"].isChecked()
+    assert [name for name in actions if name.startswith("Arrange/")] == [
+        "Arrange/Row",
+        "Arrange/Column",
+        "Arrange/Grid",
+    ]
+    actions["4 Views"].trigger()
+    assert len(workspace.opened) == 4
+    actions["Arrange/Grid"].trigger()
+    assert workspace.orientation == "grid"
+    assert views_menu_actions(window)["Arrange/Grid"].isChecked()
+    actions["Arrange/Column"].trigger()
+    assert widget.compare_layout() == "column"
+    actions["1 View"].trigger()
+    assert workspace.opened == {"current"}
     assert not widget.compare_enabled()
-    assert not button.isChecked()
-    button.click()
+    reopen: dict[str, QtGui.QAction] = {
+        name.split("/", 1)[1]: action
+        for name, action in views_menu_actions(window).items()
+        if name.startswith("Reopen/")
+    }
+    first: str = next(name for name in reopen if name.startswith("View 1"))
+    assert not reopen[first].isEnabled()
+    second: str = next(name for name in reopen if name.startswith("View 2"))
+    assert second == "View 2 · b.png"
+    assert reopen[second].isEnabled()
+    reopen[second].trigger()
     assert widget.compare_enabled()
-    assert widget.compare_layout() == "2x1"
-    assert window.compare_2x1_action.isChecked()
+    assert widget.reference_canvas.current_image_name == "b.png"
+    assert workspace.docks["reference"].windowTitle() == "View 2"
     widget.set_compare_layout("1x2")
     qtbot.wait(10)
 
 
-def test_panes_stays_visible_when_sidebar_controls_compact(
+def test_layout_group_keeps_views_visible_when_compact(
     window: MainWindow, qtbot: Any
 ) -> None:
-    """Keep the Panes split button usable when the sidebar controls collapse.
+    """Keep the Views button usable when the Layout group collapses.
 
     Args:
         window: Visible application window.
@@ -55,11 +99,11 @@ def test_panes_stays_visible_when_sidebar_controls_compact(
     """
     widget: Any = window.centralWidget()
     group: Any = widget.workspace_layout.groups[0]
-    button: QtWidgets.QToolButton = window.workspace_controls.compare_button
+    button: QtWidgets.QToolButton = window.views_button
 
-    # Force the Panels group itself to compact regardless of the platform font.
-    window.left_sidebar_action.setIconText("Left sidebar " * 18)
-    window.right_sidebar_action.setIconText("Right sidebar " * 18)
+    # Force the Layout group itself to compact regardless of the platform font.
+    window.left_panes_action.setIconText("Left Panes " * 18)
+    window.right_panes_action.setIconText("Right Panes " * 18)
     window.resize(900, 850)
     qtbot.waitUntil(lambda: group.compact)
     assert group.selector.isVisible()
@@ -69,33 +113,13 @@ def test_panes_stays_visible_when_sidebar_controls_compact(
     )
     assert window.rect().contains(bounds)
     assert group.selector.menu().actions() == [
-        window.left_sidebar_action,
-        window.right_sidebar_action,
+        window.left_panes_action,
+        window.right_panes_action,
     ]
-
-    qtbot.mouseClick(
-        button,
-        QtCore.Qt.MouseButton.LeftButton,
-        pos=QtCore.QPoint(button.width() // 3, button.height() // 2),
-    )
-    assert not widget.compare_enabled()
-    button.click()
-    assert widget.compare_enabled()
     menu: QtWidgets.QMenu = button.menu()
-    assert window.compare_1x2_action in menu.actions()
-
-    # Use the platform style's arrow hit area to open the real compact menu.
-    option: QtWidgets.QStyleOptionToolButton = QtWidgets.QStyleOptionToolButton()
-    button.initStyleOption(option)
-    arrow: QtCore.QRect = button.style().subControlRect(
-        QtWidgets.QStyle.ComplexControl.CC_ToolButton,
-        option,
-        QtWidgets.QStyle.SubControl.SC_ToolButtonMenu,
-        button,
-    )
     menu.aboutToShow.connect(lambda: QtCore.QTimer.singleShot(0, menu.close))
     with qtbot.waitSignal(menu.aboutToShow, timeout=1000):
-        qtbot.mouseClick(button, QtCore.Qt.MouseButton.LeftButton, pos=arrow.center())
+        qtbot.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
 
 
 def test_batch_change_class_in_reference(window: MainWindow, qtbot: Any) -> None:
@@ -130,22 +154,21 @@ def test_batch_change_class_in_reference(window: MainWindow, qtbot: Any) -> None
     canvas.select_external_annotation(0)
     editor: Any = controls.editors[view]
     editor.refresh_selection()
-    assert editor.change_class_action in controls.dot_menus[1].actions()
     assert editor.change_class_action in editor.menu.actions()
+    assert editor.change_class_action.isEnabled()
     counts: list[tuple[str, str, int]] = []
     canvas.update_point_count.connect(
         lambda image, name, count: counts.append((image, name, count))
     )
     history_size: int = len(widget._global_undo_order)
 
-    def apply_target() -> None:
-        """Choose the target in the actual Change class dialog."""
-        dialog: QtWidgets.QInputDialog = QtWidgets.QApplication.activeModalWidget()
-        dialog.setTextValue("Target")
-        dialog.accept()
-
-    QtCore.QTimer.singleShot(0, apply_target)
-    editor.change_class_action.trigger()
+    # Change Class is a submenu of existing classes; no dialog opens.
+    editor.class_menu.aboutToShow.emit()
+    targets: dict[str, QtGui.QAction] = {
+        action.text(): action for action in editor.class_menu.actions()
+    }
+    assert list(targets) == ["Bird", "Other", "Target"]
+    targets["Target"].trigger()
     assert len(widget._global_undo_order) == history_size + 1
     assert len(points["Bird"]) == 1 and points["Bird"][0] is untouched
     assert points["Target"] == [first, second]

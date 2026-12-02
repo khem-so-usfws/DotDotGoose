@@ -42,6 +42,7 @@ from ddg.image_workspace import ImageWorkspace, nearest_photo
 from ddg.photo_selection import PhotoSelection
 from ddg.workspace_feedback import WorkspaceFeedback
 from ddg.responsive_workspace import ResponsiveWorkspace
+from ddg.selection_editor import ask_offset
 
 if TYPE_CHECKING:
     from ddg.shape_editor import ShapeEditor
@@ -85,38 +86,8 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         self.point_widget.checkBoxImageFields.hide()
         self.canvas.saving.connect(self.display_quick_save)
 
-        # Keyboard shortcuts
-        # Quick save using Ctrl+S
-        self.save_shortcut = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.Key.Key_S), self)
-        self.save_shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.save_shortcut.activated.connect(self.canvas.quick_save)
-
-        # Undo Redo shortcuts
-        self.save_shortcut = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.Key.Key_Z), self)
-        self.save_shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.save_shortcut.activated.connect(self.undo_global_history)
-
-        self.save_shortcut = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.Key.Key_Y), self)
-        self.save_shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.save_shortcut.activated.connect(self.redo_global_history)
-
-        # Arrow short cuts to move among images
-        self.up_arrow = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_Up), self)
-        self.up_arrow.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.up_arrow.activated.connect(lambda: self.step_active_image(-1))
-
-        self.down_arrow = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_Down), self)
-        self.down_arrow.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.down_arrow.activated.connect(lambda: self.step_active_image(1))
-
-        # Same as arrow keys but conventient for right handed people
-        self.up_arrow = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_W), self)
-        self.up_arrow.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.up_arrow.activated.connect(lambda: self.step_active_image(-1))
-
-        self.down_arrow = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_S), self)
-        self.down_arrow.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self.down_arrow.activated.connect(lambda: self.step_active_image(1))
+        # Save, undo/redo, and photo stepping are app-wide actions on the
+        # main window, so they also work in floating views and panes.
 
         # Make signal slot connections
         self.graphicsView.setScene(self.canvas)
@@ -265,12 +236,6 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
             self.reference_graphics_view.reset_annotation_state
         )
         self.compare_pane.image_requested.connect(self.load_reference_image)
-        self.compare_pane.make_current_requested.connect(
-            self.make_reference_current
-        )
-        self.compare_pane.hide_requested.connect(
-            lambda: self.set_compare_enabled(False)
-        )
         self.canvas.image_about_to_change.connect(
             self._remember_main_image_before_change
         )
@@ -285,6 +250,9 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         center_layout.removeWidget(self.graphicsView)
         self.current_pane: ComparePane = ComparePane(self.frameCenter, self.graphicsView)
         self.current_compare_label: QtWidgets.QLabel = self.current_pane.label
+        # Views are numbered; the image workspace keeps the same names.
+        self.current_pane.label.setText("View 1")
+        self.compare_pane.label.setText("View 2")
         self.current_pane.image_requested.connect(self.load_current_image)
 
         self.compare_splitter: QtWidgets.QSplitter = QtWidgets.QSplitter(
@@ -323,7 +291,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         self.quick_save_frame = QtWidgets.QFrame(self.graphicsView)
         self.quick_save_frame.setStyleSheet("QFrame { background: #4caf50;color: #FFF;font-weight: bold}")
         self.quick_save_frame.setLayout(QtWidgets.QHBoxLayout())
-        self.quick_save_frame.layout().addWidget(QtWidgets.QLabel(self.tr('Saving...')))
+        self.quick_save_frame.layout().addWidget(QtWidgets.QLabel(self.tr("Saving…")))
         self.quick_save_frame.setGeometry(3, 3, 100, 35)
         self.quick_save_frame.hide()
 
@@ -402,7 +370,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
             ]
             if missing:
                 raise ValueError(
-                    "Selected photos are missing from this project:\n"
+                    "Selected images are missing from this project:\n"
                     + "\n".join(missing)
                 )
         if self.canvas.photo_selection == selection:
@@ -542,38 +510,31 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         self.canvas.dirty = True
 
     def move_selected_dots(self) -> None:
-        """Move the active pane's selected dots by a pixel displacement."""
+        """Move the active view's selection by an X and Y offset."""
         canvas: Canvas
         view: CentralGraphicsView
         canvas, view = self._active_annotation_context()
         if not canvas.selection:
             return
-        dx: float
-        dy: float
-        accepted: bool
-        dx, accepted = QtWidgets.QInputDialog.getDouble(
-            self,
-            self.tr("Move selected dots"),
-            self.tr("Horizontal pixels"),
-            0,
-            -1000000,
-            1000000,
-            1,
-        )
-        if not accepted:
+        controls = self.workspace_feedback.controls
+        if controls is not None:
+            controls.editors[view].move_by_offset()
             return
-        dy, accepted = QtWidgets.QInputDialog.getDouble(
-            self,
-            self.tr("Move selected dots"),
-            self.tr("Vertical pixels"),
-            0,
-            -1000000,
-            1000000,
-            1,
-        )
-        if accepted and (dx or dy):
-            canvas.move_selected_points(QtCore.QPointF(dx, dy))
+        offset: QtCore.QPointF | None = ask_offset(self)
+        if offset is not None:
+            canvas.move_selected_points(offset)
             self.canvas.dirty = True
+
+    def notify(self, message: str) -> None:
+        """Show a short status-bar notice instead of a message box.
+
+        Args:
+            message: Notice text.
+        """
+        if hasattr(self, "workspace_feedback"):
+            self.workspace_feedback.flash(message)
+        else:
+            self.canvas.status_message.emit(message)
 
     def _connect_reference_annotation_signals(
         self, view: CentralGraphicsView, canvas: Canvas
@@ -696,11 +657,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
             ``True`` when the tool was armed successfully.
         """
         if not self.canvas.current_image_name:
-            QtWidgets.QMessageBox.warning(
-                self,
-                self.tr("No Image Loaded"),
-                self.tr("Load an image before drawing an annotation."),
-            )
+            self.notify(self.tr("No image in the active view"))
             return False
 
         # Choosing a new drawing command explicitly supersedes any unfinished
@@ -903,11 +860,6 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         if enabled == self._compare_enabled:
             return
         if enabled and not self.canvas.current_image_name:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("Compare Images"),
-                self.tr("Load images before opening the comparison pane."),
-            )
             self.compare_enabled_changed.emit(False)
             return
         self._compare_enabled = enabled
@@ -935,10 +887,10 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         Args:
             layout_name: ``1x2`` for horizontal or ``2x1`` for vertical.
         """
-        normalized: str = "2x1" if layout_name == "2x1" else "1x2"
         if self.image_workspace is not None:
-            self.image_workspace.set_layout(normalized)
+            self.image_workspace.set_layout(layout_name)
             return
+        normalized: str = "2x1" if layout_name == "2x1" else "1x2"
         orientation: QtCore.Qt.Orientation = (
             QtCore.Qt.Orientation.Vertical
             if normalized == "2x1"
@@ -968,7 +920,6 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
             self.image_workspace.image_loaded(directory, image_name)
             return
         del directory
-        self.current_compare_label.setText(self.tr("CURRENT"))
         self.refresh_compare_images()
         if not self._compare_enabled:
             return
@@ -1073,15 +1024,6 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         self._last_reference_image_name = image_name
         self.compare_pane.select_image(image_name)
 
-    def make_reference_current(self) -> None:
-        """Promote the reference image to Current and swap the former Current."""
-        reference_name: str | None = self.reference_canvas.current_image_name
-        if not reference_name:
-            return
-        image_path: str = os.path.join(self.canvas.directory, reference_name)
-        if os.path.isfile(image_path):
-            self.canvas.load_image(image_path)
-
     def set_annotation_type_visible(
         self, shape_type: AnnotationVisibilityType, visible: bool
     ) -> None:
@@ -1155,11 +1097,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         self._clear_pending_compare_annotation_tool()
         canvas, view = self._active_annotation_context()
         if not canvas.current_image_name:
-            QtWidgets.QMessageBox.warning(
-                self,
-                self.tr("No Image Loaded"),
-                self.tr("Load an image before editing annotations."),
-            )
+            self.notify(self.tr("No image in the active view"))
             return False
         self._handoff_annotation_tool(view)
         view.start_annotation_selection()
@@ -1176,23 +1114,10 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         if annotation is None:
             return
         if annotation.locked:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("Annotation Locked"),
-                self.tr("Unlock the annotation before deleting it."),
-            )
+            self.notify(self.tr("Locked · unlock the annotation to delete it"))
             return
-        response: QtWidgets.QMessageBox.StandardButton = (
-            QtWidgets.QMessageBox.question(
-                self,
-                self.tr("Delete Annotation"),
-                self.tr(
-                    "Delete the selected annotation? You can undo this with Ctrl+Z."
-                ),
-            )
-        )
-        if response == QtWidgets.QMessageBox.StandardButton.Yes:
-            canvas.delete_selected_external_annotation()
+        # Undoable with Ctrl+Z, like deleting dots, so no confirmation.
+        canvas.delete_selected_external_annotation()
 
     def edit_selected_annotation_properties(self) -> None:
         """Edit properties for the selected annotation in the last-clicked pane."""
@@ -1203,11 +1128,6 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         """Edit label and lock state for a selected annotation on one canvas."""
         annotation: Annotation | None = canvas.selected_external_annotation()
         if annotation is None:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("No Annotation Selected"),
-                self.tr("Select an annotation before editing its properties."),
-            )
             return
         dialog: AnnotationPropertiesDialog = AnnotationPropertiesDialog(
             annotation, self
@@ -1230,11 +1150,6 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
     ) -> None:
         """Set persistent edit-lock state on one canvas."""
         if canvas.selected_external_annotation() is None:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("No Annotation Selected"),
-                self.tr("Select an annotation before changing its lock state."),
-            )
             return
         canvas.set_selected_external_annotation_locked(locked)
 
@@ -1258,24 +1173,13 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         if 0 <= annotation_index < len(canvas.external_annotations):
             annotation = canvas.external_annotations[annotation_index]
         if annotation is not None and annotation.locked:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("Annotation Locked"),
-                self.tr("Unlock the annotation before editing its vertices."),
-            )
+            self.notify(self.tr("Locked · unlock the annotation to edit vertices"))
             return
         deleted: bool = canvas.delete_external_annotation_vertex(
             annotation_index, vertex_index
         )
         if not deleted:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("Vertex Not Deleted"),
-                self.tr(
-                    "The vertex cannot be removed because the annotation must "
-                    "retain the minimum number of vertices."
-                ),
-            )
+            self.notify(self.tr("Vertex kept · the shape needs it"))
 
     def start_landmark_point(self) -> bool:
         """Start or arm native landmark-point drawing."""
@@ -1284,11 +1188,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
 
         canvas, view = self._active_annotation_context()
         if not canvas.current_image_name:
-            QtWidgets.QMessageBox.warning(
-                self,
-                self.tr("No Image Loaded"),
-                self.tr("Load an image before drawing a landmark."),
-            )
+            self.notify(self.tr("No image in the active view"))
             return False
         self._handoff_annotation_tool(view)
         view.start_landmark_annotation()
@@ -1301,11 +1201,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
 
         canvas, view = self._active_annotation_context()
         if not canvas.current_image_name:
-            QtWidgets.QMessageBox.warning(
-                self,
-                self.tr("No Image Loaded"),
-                self.tr("Load an image before drawing a cutline."),
-            )
+            self.notify(self.tr("No image in the active view"))
             return False
         self._handoff_annotation_tool(view)
         view.start_line_annotation()
@@ -1318,11 +1214,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
 
         canvas, view = self._active_annotation_context()
         if not canvas.current_image_name:
-            QtWidgets.QMessageBox.warning(
-                self,
-                self.tr("No Image Loaded"),
-                self.tr("Load an image before drawing a count region."),
-            )
+            self.notify(self.tr("No image in the active view"))
             return False
         self._handoff_annotation_tool(view)
         view.start_polygon_annotation()
@@ -1332,11 +1224,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         """Replace active-image count regions with the full image extent."""
         canvas, _view = self._active_annotation_context()
         if not canvas.current_image_name:
-            QtWidgets.QMessageBox.warning(
-                self,
-                self.tr("No Image Loaded"),
-                self.tr("Load an image before defining a count region."),
-            )
+            self.notify(self.tr("No image in the active view"))
             return
 
         if canvas.has_count_regions():
@@ -1362,11 +1250,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         """Show active-image count-region QA with outside-point navigation."""
         canvas, view = self._active_annotation_context()
         if not canvas.current_image_name:
-            QtWidgets.QMessageBox.warning(
-                self,
-                self.tr("No Image Loaded"),
-                self.tr("Load an image before running count-region QA."),
-            )
+            self.notify(self.tr("No image in the active view"))
             return
 
         qa: dict[str, object] = canvas.count_region_qa()
@@ -1426,7 +1310,11 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         field_def = (self.field_name.text(), self.field_type.currentText())
         field_names = [x[0] for x in self.canvas.custom_fields['fields']]
         if field_def[0] in field_names:
-            QtWidgets.QMessageBox.warning(self, self.tr('Warning'), self.tr('Field name already exists'))
+            QtWidgets.QMessageBox.warning(
+                self,
+                self.tr("Warning"),
+                self.tr("A field with that name already exists."),
+            )
         else:
             self.canvas.add_custom_field(field_def)
             self.add_dialog.close()
@@ -1438,7 +1326,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         self.add_button = QtWidgets.QPushButton(self.tr('Save'))
         self.add_button.clicked.connect(self.add_field)
         self.add_dialog = QtWidgets.QDialog(self)
-        self.add_dialog.setWindowTitle(self.tr('Add Custom Field'))
+        self.add_dialog.setWindowTitle(self.tr("Add Field"))
         self.add_dialog.setLayout(QtWidgets.QVBoxLayout())
         self.add_dialog.layout().addWidget(self.field_name)
         self.add_dialog.layout().addWidget(self.field_type)
@@ -1456,7 +1344,7 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
         self.delete_button = QtWidgets.QPushButton(self.tr('Delete'))
         self.delete_button.clicked.connect(self.delete_field)
         self.delete_dialog = QtWidgets.QDialog(self)
-        self.delete_dialog.setWindowTitle(self.tr('Delete Custom Field'))
+        self.delete_dialog.setWindowTitle(self.tr("Delete Field"))
         self.delete_dialog.setLayout(QtWidgets.QVBoxLayout())
         self.delete_dialog.layout().addWidget(self.field_list)
         self.delete_dialog.layout().addWidget(self.delete_button)
@@ -1511,9 +1399,8 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
             container.layout().addWidget(edit)
             return container
 
-        custom_fields: QtWidgets.QFrame = self.findChild(
-            QtWidgets.QFrame, "frameCustomFields"
-        )
+        # The Fields pane may live in a dock, outside this widget's children.
+        custom_fields: QtWidgets.QFrame = self.frameCustomFields
         if custom_fields.layout() is None:
             custom_fields.setLayout(QtWidgets.QVBoxLayout())
         else:
@@ -1576,9 +1463,11 @@ class CentralWidget(QtWidgets.QDialog, CLASS_DIALOG):
     def select_folder(self):
         if self.image_workspace is not None and not self.image_workspace.can_switch():
             return
-        name = QtWidgets.QFileDialog.getExistingDirectory(self, self.tr('Select image folder'), self.canvas.directory)
+        name = QtWidgets.QFileDialog.getExistingDirectory(
+            self, self.tr("Select Image Directory"), self.canvas.directory
+        )
         if name != '':
-            self.canvas.load([QtCore.QUrl('file:{}'.format(name))])
+            self.canvas.load([QtCore.QUrl.fromLocalFile(name)])
 
     def update_coordinates(self, text: str) -> None:
         """Save coordinate text against the active image binding.

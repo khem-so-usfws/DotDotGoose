@@ -25,6 +25,7 @@
 import os
 from collections.abc import Callable
 from enum import Enum
+from typing import Any
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
@@ -142,6 +143,7 @@ class CentralGraphicsView(QtWidgets.QGraphicsView):
         self.zoom_rubber_band: QtWidgets.QRubberBand = QtWidgets.QRubberBand(
             QtWidgets.QRubberBand.Shape.Rectangle, self.viewport()
         )
+        self.middle_pan: MiddlePan = MiddlePan(self)
         self.placement_click_press_position: QtCore.QPoint | None = None
         self.placement_click_scene_point: QtCore.QPointF | None = None
         self.placement_click_moved: bool = False
@@ -221,7 +223,7 @@ class CentralGraphicsView(QtWidgets.QGraphicsView):
             self._load_navigator_image()
         self.rotation_degrees = 0
         self.fit_image()
-        self.setSceneRect(self.scene().itemsBoundingRect())
+        self.setSceneRect(self.content_rect())
 
     def rotate_view(self, clockwise: bool) -> None:
         """Rotate this image view by a quarter turn around its current center.
@@ -249,9 +251,19 @@ class CentralGraphicsView(QtWidgets.QGraphicsView):
         if self.scene() is None or not self.scene().items():
             return
         self.setTransform(QtGui.QTransform().rotate(self.rotation_degrees))
-        self.fitInView(
-            self.scene().itemsBoundingRect(), QtCore.Qt.AspectRatioMode.KeepAspectRatio
-        )
+        self.fitInView(self.content_rect(), QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+
+    def content_rect(self) -> QtCore.QRectF:
+        """Return the photo's extent, ignoring labels that reach past its edge.
+
+        Returns:
+            Scene rectangle to fit and scroll within.
+        """
+        scene: QtWidgets.QGraphicsScene | None = self.scene()
+        if scene is None:
+            return QtCore.QRectF()
+        image_rect: Any = getattr(scene, "image_rect", None)
+        return image_rect() if callable(image_rect) else scene.itemsBoundingRect()
 
     def set_navigator_enabled(self, enabled: bool) -> None:
         """Show or hide the read-only image overview.
@@ -1138,9 +1150,7 @@ class CentralGraphicsView(QtWidgets.QGraphicsView):
         locked: bool = bool(item.data(4))
         self.external_annotation_selected.emit(annotation_index)
 
-        properties_action: QtGui.QAction = menu.addAction(
-            self.tr("Annotation Properties...")
-        )
+        properties_action: QtGui.QAction = menu.addAction(self.tr("Properties…"))
         lock_action: QtGui.QAction = menu.addAction(
             self.tr("Unlock Annotation") if locked else self.tr("Lock Annotation")
         )
@@ -1300,21 +1310,40 @@ class CentralGraphicsView(QtWidgets.QGraphicsView):
         vsb: bool = self.verticalScrollBar().isVisible()
         hsb: bool = self.horizontalScrollBar().isVisible()
         if not (vsb or hsb):
-            self.fitInView(self.scene().itemsBoundingRect(), QtCore.Qt.AspectRatioMode.KeepAspectRatio)
-            self.setSceneRect(self.scene().itemsBoundingRect())
+            self.fitInView(
+                self.content_rect(), QtCore.Qt.AspectRatioMode.KeepAspectRatio
+            )
+            self.setSceneRect(self.content_rect())
 
     def wheelEvent(self, event: QtGui.QWheelEvent) -> None:
-        """Zoom the image incrementally with the mouse wheel.
+        """Zoom the image incrementally toward the cursor with the mouse wheel.
 
         Args:
             event: Qt wheel event.
         """
         scene: QtWidgets.QGraphicsScene | None = self.scene()
         if scene is not None and len(scene.items()) > 0:
+            # Keep the photo point under the cursor fixed while zooming. The
+            # event position is used rather than AnchorUnderMouse, which relies
+            # on the last mouse move and the global cursor.
+            position: QtCore.QPoint = event.position().toPoint()
+            before: QtCore.QPointF = self.mapToScene(position)
+            anchor: QtWidgets.QGraphicsView.ViewportAnchor = self.transformationAnchor()
+            self.setTransformationAnchor(
+                QtWidgets.QGraphicsView.ViewportAnchor.NoAnchor
+            )
             if event.angleDelta().y() > 0:
                 self.zoom_in()
             else:
                 self.zoom_out()
+            self.setTransformationAnchor(anchor)
+            # Scroll by the on-screen drift of the anchored photo point.
+            drift: QtCore.QPoint = self.mapFromScene(before) - position
+            horizontal: QtWidgets.QScrollBar = self.horizontalScrollBar()
+            vertical: QtWidgets.QScrollBar = self.verticalScrollBar()
+            horizontal.setValue(horizontal.value() + drift.x())
+            vertical.setValue(vertical.value() + drift.y())
+            event.accept()
 
     def zoom_in(self) -> None:
         """Increase the current view scale by one incremental step."""
@@ -1327,3 +1356,61 @@ class CentralGraphicsView(QtWidgets.QGraphicsView):
         self.scale(0.9, 0.9)
         # Fix for MacOS and PyQt5 > v5.10
         self.repaint()
+
+
+class MiddlePan(QtCore.QObject):
+    """Pan a view by dragging with the middle mouse button, in every tool.
+
+    Installed as the viewport's front event filter so drawing and selection
+    editors never see the gesture.
+    """
+
+    def __init__(self, view: CentralGraphicsView) -> None:
+        """Attach to one view.
+
+        Args:
+            view: View to pan.
+        """
+        super().__init__(view)
+        self.view: CentralGraphicsView = view
+        self.last: QtCore.QPointF | None = None
+        view.viewport().installEventFilter(self)
+
+    def raise_filter(self) -> None:
+        """Move this filter in front of filters installed after it."""
+        self.view.viewport().installEventFilter(self)
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        """Consume middle-button presses, drags, and releases.
+
+        Args:
+            watched: The viewport.
+            event: Mouse event.
+
+        Returns:
+            Whether the event was part of a middle-button pan.
+        """
+        kind: QtCore.QEvent.Type = event.type()
+        if kind == QtCore.QEvent.Type.MouseButtonPress:
+            mouse: QtGui.QMouseEvent = event  # type: ignore[assignment]
+            if mouse.button() == QtCore.Qt.MouseButton.MiddleButton:
+                self.view.view_activated.emit()
+                self.last = mouse.position()
+                self.view.viewport().setCursor(QtCore.Qt.CursorShape.ClosedHandCursor)
+                return True
+        elif kind == QtCore.QEvent.Type.MouseMove and self.last is not None:
+            mouse = event  # type: ignore[assignment]
+            delta: QtCore.QPointF = mouse.position() - self.last
+            self.last = mouse.position()
+            horizontal: QtWidgets.QScrollBar = self.view.horizontalScrollBar()
+            vertical: QtWidgets.QScrollBar = self.view.verticalScrollBar()
+            horizontal.setValue(horizontal.value() - round(delta.x()))
+            vertical.setValue(vertical.value() - round(delta.y()))
+            return True
+        elif kind == QtCore.QEvent.Type.MouseButtonRelease and self.last is not None:
+            mouse = event  # type: ignore[assignment]
+            if mouse.button() == QtCore.Qt.MouseButton.MiddleButton:
+                self.last = None
+                self.view.viewport().unsetCursor()
+                return True
+        return False

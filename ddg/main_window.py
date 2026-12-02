@@ -33,487 +33,542 @@ from ddg.annotations.model import TEXT_LABEL
 from ddg.central_graphics_view import InteractionMode
 from ddg.photo_selection import EDITED_DESCRIPTION, PhotoSelection, read_photo_selection
 from ddg.photo_selection_editor import PhotoSelectionEditor
+from ddg.shortcuts_window import ShortcutsWindow
 from ddg.workspace_controls import WorkspaceControls
+from ddg.workspace_panes import WorkspacePanes
+
+# Keys that move list or text cursors when those widgets have focus.
+EDITING_FOCUS: tuple[type[QtWidgets.QWidget], ...] = (
+    QtWidgets.QAbstractItemView,
+    QtWidgets.QLineEdit,
+    QtWidgets.QAbstractSpinBox,
+    QtWidgets.QComboBox,
+    QtWidgets.QTextEdit,
+    QtWidgets.QPlainTextEdit,
+)
+STEP_KEYS: set[int] = {
+    int(QtCore.Qt.Key.Key_Up),
+    int(QtCore.Qt.Key.Key_Down),
+    int(QtCore.Qt.Key.Key_W),
+    int(QtCore.Qt.Key.Key_S),
+}
 
 
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self) -> None:
-        """Initialize the DDG main window, menus, and Compare controls."""
+        """Build the views, panes, toolbars, menus, and app-wide shortcuts."""
         QtWidgets.QMainWindow.__init__(self)
-        self.setWindowTitle('DotDotGoose [v {}]'.format(__version__))
+        self.setWindowTitle("DotDotGoose {}".format(__version__))
         self.setWindowIcon(QtGui.QIcon("icons:ddg.png"))
         self.setCentralWidget(CentralWidget(dockable_panes=True))
         self.about_dialog = AboutDialog(self)
+        self.shortcuts_window: ShortcutsWindow | None = None
 
         self.error_widget = QtWidgets.QTextBrowser()
-        self.error_widget.setWindowTitle(self.tr('EXCEPTION DETECTED'))
+        self.error_widget.setWindowTitle(self.tr("Unexpected Error"))
         self.error_widget.setWindowModality(QtCore.Qt.WindowModality.ApplicationModal)
         self.error_widget.resize(900, 500)
 
+        widget: CentralWidget = self.centralWidget()
         self.setMenuBar(QtWidgets.QMenuBar())
         self.menuBar().setNativeMenuBar(False)
-        menu = self.menuBar().addMenu(self.tr('File'))
-        menu.setObjectName('File')
-        menu.addAction(self.tr('Quit'), self.quit)
 
-        view_menu: QtWidgets.QMenu = self.menuBar().addMenu(self.tr("View"))
-        view_menu.setObjectName("View")
-        photo_menu: QtWidgets.QMenu = view_menu.addMenu(self.tr("Photo Selection"))
-        photo_menu.addAction(self.tr("Load Selection JSON…"), self.load_photo_selection)
+        # Layout toolbar: Left Panes, Right Panes, and Views.
+        layout_toolbar: QtWidgets.QToolBar = self.addToolBar(self.tr("Layout"))
+        layout_toolbar.setObjectName("sidebarToolbar")
+        layout_toolbar.setMovable(False)
+        layout_toolbar.setFloatable(False)
+        self.left_panes_action: QtGui.QAction = QtGui.QAction(
+            self.tr("Left Panes"), self
+        )
+        self.right_panes_action: QtGui.QAction = QtGui.QAction(
+            self.tr("Right Panes"), self
+        )
+        for action in (self.left_panes_action, self.right_panes_action):
+            action.setCheckable(True)
+            action.setChecked(True)
+            action.setToolTip(action.text())
+        self.views_menu: QtWidgets.QMenu = widget.image_workspace.build_views_menu(self)
+        self.views_button: QtWidgets.QToolButton = QtWidgets.QToolButton(self)
+        self.views_button.setText(self.tr("Views"))
+        self.views_button.setToolTip(self.tr("Views"))
+        # One menu serves the toolbar button and View ▸ Views.
+        self.views_button.setMenu(self.views_menu)
+        self.views_button.setPopupMode(
+            QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+
+        # Tools reuse one action each across the toolbar, menu, and shortcut.
+        tool_shortcuts: dict[InteractionMode, str] = {
+            InteractionMode.COUNT: "Ctrl+Shift+C",
+            InteractionMode.POINT: "Ctrl+Shift+M",
+            InteractionMode.TEXT_LABEL: "Ctrl+Shift+T",
+            InteractionMode.LINE: "Ctrl+Shift+L",
+            InteractionMode.POLYGON: "Ctrl+Shift+P",
+            InteractionMode.SELECT: "Ctrl+Shift+E",
+        }
+        tool_actions: dict[InteractionMode, QtGui.QAction] = {}
+        for mode, key in tool_shortcuts.items():
+            action = QtGui.QAction(self)
+            if key:
+                action.setShortcut(QtGui.QKeySequence(key))
+                action.setShortcutContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
+            action.triggered.connect(
+                lambda _checked=False, m=mode: self.workspace_controls.select_tool(m)
+            )
+            tool_actions[mode] = action
+        self.navigator_action: QtGui.QAction = QtGui.QAction(self.tr("Navigator"), self)
+        self.navigator_action.setCheckable(True)
+        for pane, _canvas in widget.image_panes.values():
+            self.navigator_action.toggled.connect(
+                pane.graphics_view.set_navigator_enabled
+            )
+        self.workspace_controls: WorkspaceControls = WorkspaceControls(
+            self, layout_toolbar, tool_actions, self.navigator_action
+        )
+
         self.photo_selection_editor: PhotoSelectionEditor = PhotoSelectionEditor(
-            self.centralWidget(), self
+            widget, self
         )
-        self.addDockWidget(
-            QtCore.Qt.DockWidgetArea.RightDockWidgetArea, self.photo_selection_editor
+        # The Image Selection pane owns Load…; the file dialog lives here.
+        self.photo_selection_editor.load_requested.connect(self.load_photo_selection)
+        self.panes: WorkspacePanes = WorkspacePanes(
+            self,
+            self.photo_selection_editor,
+            self.left_panes_action,
+            self.right_panes_action,
         )
-        self.photo_selection_editor.hide()
-        self.edit_photo_selection_action: QtGui.QAction = photo_menu.addAction(
-            self.tr("Edit Selection"), self.edit_photo_selection
-        )
-        self.save_photo_selection_action: QtGui.QAction = photo_menu.addAction(
-            self.tr("Save Selection As…"), self.photo_selection_editor.save_as
-        )
-        self.restore_photo_selection_action: QtGui.QAction = photo_menu.addAction(
-            self.tr("Restore Imported Selection"),
-            self.photo_selection_editor.restore_original,
-        )
-        photo_menu.addSeparator()
-        self.show_all_photos_action: QtGui.QAction = photo_menu.addAction(
-            self.tr("Show All Photos"),
-            lambda: self.centralWidget().apply_photo_selection(None),
-        )
-        self.photo_selection_label: QtWidgets.QLabel = QtWidgets.QLabel(self)
-        self.photo_selection_label.setObjectName("photoSelectionIndicator")
-        self.statusBar().addPermanentWidget(self.photo_selection_label)
-        self.centralWidget().canvas.photo_selection_changed.connect(
+
+        self.build_file_menu()
+        self.build_edit_menu()
+        # Conventional order: File, Edit, View, Tools, Help.
+        self.build_view_menu()
+        self.build_tools_menu()
+        self.build_help_menu()
+        self.build_status_bar()
+        self.build_photo_steps()
+        # Every view's scene reports notices, such as a point outside the region.
+        scenes: list[Canvas] = [widget.canvas]
+        for _pane, scene in widget.image_panes.values():
+            if all(scene is not known for known in scenes):
+                scenes.append(scene)
+        for scene in scenes:
+            scene.status_message.connect(widget.workspace_feedback.flash)
+        widget.canvas.photo_selection_changed.connect(
             self.update_photo_selection_indicator
         )
-        self.centralWidget().canvas.status_message.connect(
-            lambda message: self.statusBar().showMessage(message, 8000)
+        widget.canvas.directory_set.connect(lambda _directory: self.update_enabled())
+        widget.canvas.image_loaded.connect(lambda *_args: self.update_enabled())
+        # Loading images changes the total in the always-visible image count.
+        widget.canvas.image_loaded.connect(
+            lambda *_args: self.update_photo_selection_indicator()
+        )
+        widget.canvas.directory_set.connect(
+            lambda _directory: self.update_photo_selection_indicator()
         )
         self.update_photo_selection_indicator()
-        self.navigator_action: QtGui.QAction = view_menu.addAction(
-            self.tr("Show Image Navigators")
-        )
-        self.navigator_action.setCheckable(True)
-        for pane, _canvas in self.centralWidget().image_panes.values():
-            self.navigator_action.toggled.connect(pane.graphics_view.set_navigator_enabled)
+        self.update_enabled()
 
-        sidebar_toolbar: QtWidgets.QToolBar = self.addToolBar(self.tr("Sidebars"))
-        sidebar_toolbar.setObjectName("sidebarToolbar")
-        sidebar_toolbar.setMovable(False)
-        sidebar_toolbar.setFloatable(False)
-        self.left_sidebar_action: QtGui.QAction = view_menu.addAction(
-            self.tr("Left sidebar")
-        )
-        self.left_sidebar_action.setCheckable(True)
-        self.left_sidebar_action.setChecked(True)
-        self.left_sidebar_action.setToolTip(self.tr("Show or hide classes and counts"))
-        self.left_sidebar_action.toggled.connect(
-            self.centralWidget().framePointWidget.setVisible
-        )
-        sidebar_toolbar.addAction(self.left_sidebar_action)
-        self.right_sidebar_action: QtGui.QAction = view_menu.addAction(
-            self.tr("Right sidebar")
-        )
-        self.right_sidebar_action.setCheckable(True)
-        self.right_sidebar_action.setChecked(True)
-        self.right_sidebar_action.setToolTip(
-            self.tr("Show or hide image data and custom fields")
-        )
-        self.right_sidebar_action.toggled.connect(
-            self.centralWidget().frameCustomField.setVisible
-        )
-        sidebar_toolbar.addAction(self.right_sidebar_action)
-        move_dots_action: QtGui.QAction = view_menu.addAction(
-            self.tr("Move Dots by Pixel Offset…")
-        )
-        move_dots_action.triggered.connect(self.centralWidget().move_selected_dots)
-        view_menu.addSeparator()
-        self.compare_action: QtGui.QAction = view_menu.addAction(
-            self.tr("Panes")
-        )
-        self.compare_action.setCheckable(True)
-        self.compare_action.setChecked(False)
-        self.compare_action.toggled.connect(
-            self.centralWidget().set_compare_enabled
-        )
-        self.centralWidget().compare_enabled_changed.connect(
-            self.compare_action.setChecked
-        )
+    # ------------------------------------------------------------------ menus
 
-        compare_layout_menu: QtWidgets.QMenu = view_menu.addMenu(
-            self.tr("Pane Layout")
-        )
-        self.compare_layout_group: QtGui.QActionGroup = QtGui.QActionGroup(self)
-        self.compare_layout_group.setExclusive(True)
-        self.compare_1x2_action: QtGui.QAction = compare_layout_menu.addAction(
-            self.tr("1×2 Side by Side")
-        )
-        self.compare_1x2_action.setCheckable(True)
-        self.compare_2x1_action: QtGui.QAction = compare_layout_menu.addAction(
-            self.tr("2×1 Stacked")
-        )
-        self.compare_2x1_action.setCheckable(True)
-        self.compare_layout_group.addAction(self.compare_1x2_action)
-        self.compare_layout_group.addAction(self.compare_2x1_action)
-        self.compare_1x2_action.triggered.connect(
-            lambda: self.centralWidget().set_compare_layout("1x2")
-        )
-        self.compare_2x1_action.triggered.connect(
-            lambda: self.centralWidget().set_compare_layout("2x1")
-        )
-        if self.centralWidget().compare_layout() == "2x1":
-            self.compare_2x1_action.setChecked(True)
-        else:
-            self.compare_1x2_action.setChecked(True)
-        self.centralWidget().compare_layout_changed.connect(
-            self._compare_layout_changed
-        )
-
-        annotation_menu: QtWidgets.QMenu = self.menuBar().addMenu(
-            self.tr("Annotations")
-        )
-        annotation_menu.setObjectName("Annotations")
-        select_annotation_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Select Dots and Annotations")
-        )
-        select_annotation_action.setShortcut(QtGui.QKeySequence("Ctrl+Shift+E"))
-        select_annotation_action.triggered.connect(self.start_annotation_selection)
-
-        annotation_properties_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Annotation Properties...")
-        )
-        annotation_properties_action.triggered.connect(
-            self.centralWidget().edit_selected_annotation_properties
-        )
-        lock_annotation_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Lock Selected Annotation")
-        )
-        lock_annotation_action.triggered.connect(
-            lambda: self.centralWidget().set_selected_annotation_locked(True)
-        )
-        unlock_annotation_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Unlock Selected Annotation")
-        )
-        unlock_annotation_action.triggered.connect(
-            lambda: self.centralWidget().set_selected_annotation_locked(False)
-        )
-
-        annotation_menu.addSeparator()
-        draw_landmark_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Draw Landmark Point")
-        )
-        draw_landmark_action.setShortcut(QtGui.QKeySequence("Ctrl+Shift+M"))
-        draw_landmark_action.triggered.connect(self.start_landmark_point)
-
-        draw_text_label_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Add Text Label")
-        )
-        draw_text_label_action.triggered.connect(self.start_text_label)
-
-        draw_line_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Draw Cutline")
-        )
-        draw_line_action.setShortcut(QtGui.QKeySequence("Ctrl+Shift+L"))
-        draw_line_action.triggered.connect(self.start_cutline)
-
-        draw_polygon_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Draw Count Region Polygon")
-        )
-        draw_polygon_action.setShortcut(QtGui.QKeySequence("Ctrl+Shift+P"))
-        draw_polygon_action.triggered.connect(self.start_count_region_polygon)
-
-        use_whole_image_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Use Whole Image as Count Region")
-        )
-        use_whole_image_action.triggered.connect(
-            self.centralWidget().use_whole_image_count_region
-        )
-
-        annotation_menu.addSeparator()
-        dim_outside_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Dim Outside Count Region")
-        )
-        dim_outside_action.setCheckable(True)
-        dim_outside_action.setChecked(
-            self.centralWidget().canvas.dim_outside_count_region_enabled()
-        )
-        dim_outside_action.toggled.connect(
-            self.centralWidget().set_dim_outside_count_region
-        )
-
-        highlight_outside_points_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Highlight Points Outside Count Region")
-        )
-        highlight_outside_points_action.setCheckable(True)
-        highlight_outside_points_action.setChecked(
-            self.centralWidget().canvas.highlight_outside_count_region_points_enabled()
-        )
-        highlight_outside_points_action.toggled.connect(
-            self.centralWidget().canvas.set_highlight_outside_count_region_points
-        )
-
-        warn_outside_point_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Warn When Adding Point Outside Count Region")
-        )
-        warn_outside_point_action.setCheckable(True)
-        warn_outside_point_action.setChecked(
-            self.centralWidget().canvas.warn_outside_count_region_point_enabled()
-        )
-        warn_outside_point_action.toggled.connect(
-            self.centralWidget().canvas.set_warn_outside_count_region_point
-        )
-
-        count_region_qa_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Count Region QA...")
-        )
-        count_region_qa_action.triggered.connect(
-            self.centralWidget().show_count_region_qa
-        )
-
-        annotation_menu.addSeparator()
-        show_points_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Show Point Annotations")
-        )
-        show_points_action.setCheckable(True)
-        show_points_action.setChecked(
-            self.centralWidget().canvas.annotation_type_visible(
-                AnnotationShape.POINT
-            )
-        )
-        show_points_action.toggled.connect(
-            lambda visible: self.centralWidget().set_annotation_type_visible(
-                AnnotationShape.POINT, visible
-            )
-        )
-
-        show_text_labels_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Show Text Labels")
-        )
-        show_text_labels_action.setCheckable(True)
-        show_text_labels_action.setChecked(
-            self.centralWidget().canvas.annotation_type_visible(TEXT_LABEL)
-        )
-        show_text_labels_action.toggled.connect(
-            lambda visible: self.centralWidget().set_annotation_type_visible(
-                TEXT_LABEL, visible
-            )
-        )
-
-        show_lines_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Show Line Annotations")
-        )
-        show_lines_action.setCheckable(True)
-        show_lines_action.setChecked(
-            self.centralWidget().canvas.annotation_type_visible(
-                AnnotationShape.LINE
-            )
-        )
-        show_lines_action.toggled.connect(
-            lambda visible: self.centralWidget().set_annotation_type_visible(
-                AnnotationShape.LINE, visible
-            )
-        )
-
-        show_polygons_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Show Polygon Annotations")
-        )
-        show_polygons_action.setCheckable(True)
-        show_polygons_action.setChecked(
-            self.centralWidget().canvas.annotation_type_visible(
-                AnnotationShape.POLYGON
-            )
-        )
-        show_polygons_action.toggled.connect(
-            lambda visible: self.centralWidget().set_annotation_type_visible(
-                AnnotationShape.POLYGON, visible
-            )
-        )
-
-        annotation_menu.addSeparator()
-        symbology_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Symbology...")
-        )
-        symbology_action.triggered.connect(self.configure_annotation_symbology)
-
-        annotation_menu.addSeparator()
-        cancel_annotation_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Cancel Annotation")
-        )
-        cancel_annotation_action.triggered.connect(
-            self.centralWidget().cancel_annotation
-        )
-        self.centralWidget().graphicsView.annotation_mode_changed.connect(
-            self.annotation_mode_changed
-        )
-        self.centralWidget().reference_graphics_view.annotation_mode_changed.connect(
-            self.reference_annotation_mode_changed
-        )
-        self.centralWidget().annotation_tool_armed.connect(
-            self.compare_annotation_tool_armed
-        )
-
-        annotation_menu.addSeparator()
-        annotation_help_action: QtGui.QAction = annotation_menu.addAction(
-            self.tr("Annotation Help...")
-        )
-        annotation_help_action.triggered.connect(self.show_annotation_help)
-
-        self.annotation_mode_changed(
-            self.centralWidget().graphicsView.interaction_mode.value
-        )
-
-        menu = self.menuBar().addMenu(self.tr('Language'))
-        menu.setObjectName('Language')
-        menu.addAction(self.tr('Chinese (Mandarin)'), self.zh_Hans_CN)
-        menu.addAction(self.tr('English'), self.en_US)
-        menu.addAction(self.tr('French'), self.fr_FR)
-        menu.addAction(self.tr('Hungarian'), self.hu_HU)
-        menu.addAction(self.tr('Spanish'), self.es_CO)
-        menu.addAction(self.tr('Vietnamese'), self.vi_VN)
-
-        self.menuBar().addSeparator()
-
-        self.menuBar().addAction(self.tr("About"), self.about_dialog.show)
-        self.workspace_controls: WorkspaceControls = WorkspaceControls(
-            self,
-            sidebar_toolbar,
-            {
-                InteractionMode.POINT: draw_landmark_action,
-                InteractionMode.TEXT_LABEL: draw_text_label_action,
-                InteractionMode.LINE: draw_line_action,
-                InteractionMode.POLYGON: draw_polygon_action,
-                InteractionMode.SELECT: select_annotation_action,
-            },
-            self.navigator_action,
-        )
-
-    def _compare_layout_changed(self, layout_name: str) -> None:
-        """Keep compare-layout menu checks synchronized with the central view."""
-        self.compare_1x2_action.setChecked(layout_name == "1x2")
-        self.compare_2x1_action.setChecked(layout_name == "2x1")
-
-    def annotation_mode_changed(self, mode: str) -> None:
-        """Show concise guidance when annotation mode changes.
+    def app_action(
+        self,
+        menu: QtWidgets.QMenu,
+        text: str,
+        slot: object,
+        shortcut: QtGui.QKeySequence | str | list[QtGui.QKeySequence] | None = None,
+    ) -> QtGui.QAction:
+        """Add a menu action whose shortcut works in every DDG window.
 
         Args:
-            mode: Current graphics-view interaction mode.
-        """
-        if mode == "select":
-            self.statusBar().showMessage(
-                self.tr(
-                    "Select: drag selected dots or annotations to move; "
-                    "Delete removes selected items. Use Edit Shape for "
-                    "reshaping and vertex edits."
-                )
-            )
-        elif mode == "point":
-            self.statusBar().showMessage(
-                self.tr(
-                    "Landmark point: click once to place; C+drag pans; "
-                    "Z/X+drag zoom; Esc to cancel."
-                )
-            )
-        elif mode == InteractionMode.TEXT_LABEL.value:
-            self.statusBar().showMessage(
-                self.tr(
-                    "Text Label: click an image to place a label and enter its text."
-                )
-            )
-        elif mode == "line":
-            self.statusBar().showMessage(
-                self.tr(
-                    "Cutline: click vertices; C+drag pans; Z/X+drag zoom; "
-                    "Enter or double-click to finish; Esc to cancel."
-                )
-            )
-        elif mode == "polygon":
-            self.statusBar().showMessage(
-                self.tr(
-                    "Count-region polygon: click vertices; C+drag pans; "
-                    "Z/X+drag zoom; Enter or double-click to finish; Esc to cancel."
-                )
-            )
-        else:
-            self.statusBar().showMessage(
-                self.tr(
-                    "Count mode: click adds a point; Shift+drag selects points; "
-                    "C+drag pans; Z+drag zooms in; X+drag zooms out."
-                )
-            )
+            menu: Target menu.
+            text: Command name.
+            slot: Callable run when triggered.
+            shortcut: Optional key sequence(s).
 
-    def compare_annotation_tool_armed(self, mode: str) -> None:
-        """Show guidance while a drawing tool awaits its target image pane.
+        Returns:
+            The new action.
+        """
+        action: QtGui.QAction = menu.addAction(text)
+        action.triggered.connect(lambda _checked=False: slot())
+        if shortcut:
+            if isinstance(shortcut, list):
+                action.setShortcuts(shortcut)
+            else:
+                action.setShortcut(QtGui.QKeySequence(shortcut))
+            # Floating views are separate windows; shortcuts must still reach DDG.
+            action.setShortcutContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
+        return action
+
+    def build_file_menu(self) -> None:
+        """File: project commands, mirrored by the Project pane buttons."""
+        widget: CentralWidget = self.centralWidget()
+        point_widget = widget.point_widget
+        menu: QtWidgets.QMenu = self.menuBar().addMenu(self.tr("File"))
+        menu.setObjectName("File")
+        self.app_action(menu, self.tr("Open Directory…"), widget.select_folder)
+        self.app_action(menu, self.tr("Load Project…"), point_widget.load)
+        menu.addSeparator()
+        self.save_action: QtGui.QAction = self.app_action(
+            menu, self.tr("Save"), self.save, QtGui.QKeySequence.StandardKey.Save
+        )
+        self.save_as_action: QtGui.QAction = self.app_action(
+            menu, self.tr("Save As…"), widget.canvas.save, "Ctrl+Shift+S"
+        )
+        menu.addSeparator()
+        self.import_action: QtGui.QAction = self.app_action(
+            menu, self.tr("Import Classes and Fields…"), point_widget.import_metadata
+        )
+        export: QtWidgets.QMenu = point_widget.pushButtonExport.menu()
+        export.setTitle(self.tr("Export"))
+        self.export_menu: QtWidgets.QMenu = export
+        menu.addMenu(export)
+        menu.addSeparator()
+        # Recover and Reset both replace the open project's data.
+        recover: QtWidgets.QMenu = widget.workspace_feedback.recover_button.menu()
+        recover.setTitle(self.tr("Recover"))
+        menu.addMenu(recover)
+        self.reset_action: QtGui.QAction = self.app_action(
+            menu, self.tr("Reset…"), point_widget.reset
+        )
+        self.reset_action.setToolTip(point_widget.pushButtonReset.toolTip())
+        menu.addSeparator()
+        self.app_action(
+            menu, self.tr("Quit"), self.quit, QtGui.QKeySequence.StandardKey.Quit
+        )
+        menu.setToolTipsVisible(True)
+
+    def build_edit_menu(self) -> None:
+        """Edit: undo, redo, and the selection commands of the right-click menu."""
+        widget: CentralWidget = self.centralWidget()
+        menu: QtWidgets.QMenu = self.menuBar().addMenu(self.tr("Edit"))
+        menu.setObjectName("Edit")
+        self.undo_action: QtGui.QAction = self.app_action(
+            menu,
+            self.tr("Undo"),
+            widget.undo_global_history,
+            QtGui.QKeySequence.keyBindings(QtGui.QKeySequence.StandardKey.Undo),
+        )
+        self.redo_action: QtGui.QAction = self.app_action(
+            menu,
+            self.tr("Redo"),
+            widget.redo_global_history,
+            [QtGui.QKeySequence("Ctrl+Y"), QtGui.QKeySequence("Ctrl+Shift+Z")],
+        )
+        menu.addSeparator()
+        # These mirror the active view's right-click menu.
+        self.edit_actions: dict[str, QtGui.QAction] = {}
+        for key, text in (
+            ("active_class_action", self.tr("Change to Active Class\tR")),
+            ("move_action", self.tr("Move by Offset…")),
+            ("delete_action", self.tr("Delete\tDel")),
+            ("clear_action", self.tr("Clear Selection\tEsc")),
+        ):
+            if key == "delete_action":
+                # Reclassify and move, then remove and clear.
+                menu.addSeparator()
+            self.edit_actions[key] = self.app_action(
+                menu, text, lambda k=key: self.active_editor_action(k).trigger()
+            )
+            if key == "active_class_action":
+                self.change_class_menu: QtWidgets.QMenu = menu.addMenu(
+                    self.tr("Change Class")
+                )
+                self.change_class_menu.aboutToShow.connect(self.populate_change_class)
+        menu.addSeparator()
+        for key, text in (
+            ("properties_action", self.tr("Properties…")),
+            ("lock_action", self.tr("Lock")),
+            ("unlock_action", self.tr("Unlock")),
+        ):
+            self.edit_actions[key] = self.app_action(
+                menu, text, lambda k=key: self.active_editor_action(k).trigger()
+            )
+        menu.aboutToShow.connect(self.update_edit_menu)
+
+    def active_editor_action(self, name: str) -> QtGui.QAction:
+        """Return one of the active view's selection actions.
 
         Args:
-            mode: Armed annotation interaction mode.
-        """
-        if mode == "point":
-            message: str = self.tr(
-                "Landmark point: click an image pane to place it; "
-                "Esc to cancel."
-            )
-        elif mode == "line":
-            message = self.tr(
-                "Cutline armed: click an image pane to place the "
-                "first vertex; then Enter/double-click to finish."
-            )
-        elif mode == "polygon":
-            message = self.tr(
-                "Count-region polygon armed: click an image pane "
-                "to place the first vertex; then Enter/double-click to finish."
-            )
-        else:
-            self.annotation_mode_changed("count")
-            return
-        self.statusBar().showMessage(message)
+            name: Attribute name on ``SelectionEditor``.
 
-    def reference_annotation_mode_changed(self, mode: str) -> None:
-        """Show the same tool guidance for either editable pane.
+        Returns:
+            The action, refreshed for the current selection.
+        """
+        _canvas, view = self.centralWidget()._active_annotation_context()
+        editor = self.workspace_controls.editors[view]
+        editor.update_menu()
+        return getattr(editor, name)
+
+    def update_edit_menu(self) -> None:
+        """Enable Edit items to match the active view's selection."""
+        for key, action in self.edit_actions.items():
+            action.setEnabled(self.active_editor_action(key).isEnabled())
+        self.change_class_menu.setEnabled(
+            self.active_editor_action("change_class_action").isEnabled()
+        )
+
+    def populate_change_class(self) -> None:
+        """List classes for the active view's selected dots."""
+        _canvas, view = self.centralWidget()._active_annotation_context()
+        editor = self.workspace_controls.editors[view]
+        self.change_class_menu.clear()
+        for name in editor.canvas.classes:
+            self.change_class_menu.addAction(
+                name, lambda target=name: editor.change_class(target)
+            )
+
+    def build_tools_menu(self) -> None:
+        """Tools: the drawing and editing tools, then count-region commands."""
+        widget: CentralWidget = self.centralWidget()
+        controls: WorkspaceControls = self.workspace_controls
+        menu: QtWidgets.QMenu = self.menuBar().addMenu(self.tr("Tools"))
+        menu.setObjectName("Tools")
+        # Mirrors the toolbar: Annotate | Edit | Count, then count-region commands.
+        for mode in (
+            InteractionMode.POINT,
+            InteractionMode.TEXT_LABEL,
+            InteractionMode.LINE,
+            InteractionMode.POLYGON,
+        ):
+            menu.addAction(controls.actions[mode])
+        menu.addSeparator()
+        menu.addAction(controls.actions[InteractionMode.SELECT])
+        menu.addMenu(controls.shape_menu)
+        menu.addAction(controls.snap_action)
+        menu.addAction(controls.trace_action)
+        menu.addSeparator()
+        menu.addAction(controls.actions[InteractionMode.COUNT])
+        menu.addSeparator()
+        region: QtWidgets.QMenu = menu.addMenu(self.tr("Count Region"))
+        self.app_action(
+            region,
+            self.tr("Use Whole Image as Count Region"),
+            widget.use_whole_image_count_region,
+        )
+        self.app_action(
+            region, self.tr("Count Region QA…"), widget.show_count_region_qa
+        )
+
+    def build_view_menu(self) -> None:
+        """View: Views, Panes, the display toggles, and their settings."""
+        widget: CentralWidget = self.centralWidget()
+        canvas: Canvas = widget.canvas
+        controls: WorkspaceControls = self.workspace_controls
+        menu: QtWidgets.QMenu = self.menuBar().addMenu(self.tr("View"))
+        menu.setObjectName("View")
+        self.views_menu.setTitle(self.tr("Views"))
+        menu.addMenu(self.views_menu)
+        panes_menu: QtWidgets.QMenu = menu.addMenu(self.tr("Panes"))
+        panes_menu.addAction(self.left_panes_action)
+        panes_menu.addAction(self.right_panes_action)
+        panes_menu.addSeparator()
+        for dock in self.panes.docks:
+            panes_menu.addAction(dock.toggleViewAction())
+        panes_menu.addSeparator()
+        self.app_action(panes_menu, self.tr("Reset Layout"), self.panes.reset_layout)
+        menu.addSeparator()
+        # The Display toolbar's toggles, directly in View.
+        menu.addAction(controls.display_actions["Points"])
+        # The toolbar's Grid carries its settings menu; a menu item with a
+        # submenu cannot toggle, so View gets a plain twin plus the settings.
+        grid: QtGui.QAction = controls.display_actions["Grid"]
+        self.grid_toggle_action: QtGui.QAction = menu.addAction(grid.text())
+        self.grid_toggle_action.setCheckable(True)
+        self.grid_toggle_action.setChecked(grid.isChecked())
+        self.grid_toggle_action.toggled.connect(grid.setChecked)
+        grid.toggled.connect(self.grid_toggle_action.setChecked)
+        # The size and color widgets live in the toolbar's Grid menu (a widget
+        # can sit in only one menu), so this item pops that menu up.
+        self.app_action(
+            menu,
+            self.tr("Grid Settings…"),
+            lambda: controls.grid_menu.popup(QtGui.QCursor.pos()),
+        )
+        menu.addAction(controls.display_actions["Navigator"])
+        menu.addAction(controls.display_actions["Annotations"])
+        menu.addSeparator()
+        types: QtWidgets.QMenu = menu.addMenu(self.tr("Annotation Types"))
+        self.annotation_types_menu: QtWidgets.QMenu = types
+        self.annotation_type_actions: list[QtGui.QAction] = []
+        for label, kind in (
+            (self.tr("Landmarks"), AnnotationShape.POINT),
+            (self.tr("Text Labels"), TEXT_LABEL),
+            (self.tr("Lines"), AnnotationShape.LINE),
+            (self.tr("Polygons"), AnnotationShape.POLYGON),
+        ):
+            action: QtGui.QAction = types.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(canvas.annotation_type_visible(kind))
+            action.toggled.connect(
+                lambda visible, k=kind: widget.set_annotation_type_visible(k, visible)
+            )
+            self.annotation_type_actions.append(action)
+        # Per-type choices only matter while Annotations is on.
+        annotations: QtGui.QAction = controls.display_actions["Annotations"]
+        annotations.toggled.connect(self.update_annotation_type_actions)
+        region: QtWidgets.QMenu = menu.addMenu(self.tr("Count Region"))
+        for label, getter, setter in (
+            (
+                self.tr("Dim Outside"),
+                canvas.dim_outside_count_region_enabled,
+                widget.set_dim_outside_count_region,
+            ),
+            (
+                self.tr("Highlight Points Outside"),
+                canvas.highlight_outside_count_region_points_enabled,
+                canvas.set_highlight_outside_count_region_points,
+            ),
+            (
+                self.tr("Notify When Adding Point Outside"),
+                canvas.warn_outside_count_region_point_enabled,
+                canvas.set_warn_outside_count_region_point,
+            ),
+        ):
+            action = region.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(getter())
+            action.toggled.connect(setter)
+        menu.addSeparator()
+        self.app_action(
+            menu, self.tr("Symbology…"), self.configure_annotation_symbology
+        )
+        self.update_annotation_type_actions(annotations.isChecked())
+
+    def update_annotation_type_actions(self, enabled: bool) -> None:
+        """Gray out per-type annotation items while Annotations is off.
 
         Args:
-            mode: Reference pane's current interaction mode.
+            enabled: Whether annotations are shown.
         """
-        self.annotation_mode_changed(mode)
+        for action in self.annotation_type_actions:
+            action.setEnabled(enabled)
 
-    def show_annotation_help(self) -> None:
-        """Show concise built-in help for native annotation controls."""
-        help_text: str = self.tr(
-            "Normal counting\n"
-            "  Click: add point in the selected class\n"
-            "  Shift+drag: select points\n"
-            "  C+drag: temporarily pan\n"
-            "  Z+drag: rectangle zoom in\n"
-            "  X+drag: rectangle zoom out\n"
-            "  Mouse wheel: incremental zoom\n\n"
-            "Image panes\n"
-            "  Panes opens up to four editable images.\n"
-            "  Drag a title bar or use More to float or dock a pane.\n"
-            "  Click a pane directly to activate it and begin editing.\n\n"
-            "Native annotations\n"
-            "  Toolbar tools apply to all panes and stay selected.\n"
-            "  Count dots returns to counting; Esc clears selection/cancels a draft.\n"
-            "  Landmark: one point per click\n"
-            "  Text Label: click an image, type a caption, then press Enter\n"
-            "  Cutline: click vertices, Enter/double-click to finish\n"
-            "  Count region: click vertices, Enter/double-click to finish\n"
-            "  Select: click dots or annotations; Shift+click toggles selection\n"
-            "  Shift+drag selects enclosed items\n"
-            "  Drag selected items to move; Delete removes; Esc clears selection\n"
-            "  Edit Shape: Reshape, Trim/Extend, or Edit Vertices on one annotation\n"
-            "  Snap: optional point placement on vertices and edges\n"
-            "  Trace: join and leave a cutline while drawing or reshaping a polygon\n"
-            "  Enter applies a shape preview; Esc cancels its draft\n"
-            "  C/Z/X navigation overrides also work while annotating\n"
-            "  Ctrl+Z/Ctrl+Y: undo/redo edits chronologically across panes\n\n"
-            "Count regions\n"
-            "  Point centers inside any count_region polygon are valid.\n"
-            "  Count Region QA can navigate points outside the valid area."
+    def build_help_menu(self) -> None:
+        """Help: keyboard and mouse reference, language, and About."""
+        menu: QtWidgets.QMenu = self.menuBar().addMenu(self.tr("Help"))
+        menu.setObjectName("Help")
+        self.app_action(menu, self.tr("Keyboard and Mouse"), self.show_shortcuts)
+        language: QtWidgets.QMenu = menu.addMenu(self.tr("Language"))
+        language.setObjectName("Language")
+        language.addAction(self.tr("Chinese (Mandarin)"), self.zh_Hans_CN)
+        language.addAction(self.tr("English"), self.en_US)
+        language.addAction(self.tr("French"), self.fr_FR)
+        language.addAction(self.tr("Hungarian"), self.hu_HU)
+        language.addAction(self.tr("Spanish"), self.es_CO)
+        language.addAction(self.tr("Vietnamese"), self.vi_VN)
+        menu.addSeparator()
+        self.app_action(menu, self.tr("About"), self.about_dialog.show)
+
+    def build_status_bar(self) -> None:
+        """Make the Image Selection and save indicators clickable."""
+        self.photo_selection_label: QtWidgets.QToolButton = QtWidgets.QToolButton(self)
+        self.photo_selection_label.setObjectName("photoSelectionIndicator")
+        self.photo_selection_label.setAutoRaise(True)
+        self.photo_selection_label.setToolButtonStyle(
+            QtCore.Qt.ToolButtonStyle.ToolButtonTextOnly
         )
-        QtWidgets.QMessageBox.information(
-            self, self.tr("Native Annotation Help"), help_text
+        self.photo_selection_label.clicked.connect(
+            lambda: self.panes.show_pane(self.photo_selection_editor)
         )
+        self.statusBar().addPermanentWidget(self.photo_selection_label)
+        # Keep the save state rightmost, as before.
+        save_label: QtWidgets.QLabel = self.workspace_controls.save_indicator
+        self.statusBar().removeWidget(save_label)
+        self.statusBar().addPermanentWidget(save_label)
+        save_label.show()
+        save_label.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        save_label.installEventFilter(self)
+
+    def build_photo_steps(self) -> None:
+        """Up/W and Down/S step the active view's photo from any DDG window."""
+        widget: CentralWidget = self.centralWidget()
+        self.previous_photo_action: QtGui.QAction = QtGui.QAction(
+            self.tr("Previous Image"), self
+        )
+        self.next_photo_action: QtGui.QAction = QtGui.QAction(
+            self.tr("Next Image"), self
+        )
+        for action, keys, direction in (
+            (self.previous_photo_action, ("Up", "W"), -1),
+            (self.next_photo_action, ("Down", "S"), 1),
+        ):
+            action.setShortcuts([QtGui.QKeySequence(key) for key in keys])
+            action.setShortcutContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
+            action.triggered.connect(
+                lambda _checked=False, step=direction: widget.step_active_image(step)
+            )
+            self.addAction(action)
+        QtWidgets.QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        """Let lists and text fields keep arrow and letter keys; click-to-save.
+
+        Args:
+            watched: Object receiving the event.
+            event: Qt event.
+
+        Returns:
+            Whether the event was handled here.
+        """
+        if (
+            event.type() == QtCore.QEvent.Type.ShortcutOverride
+            and isinstance(event, QtGui.QKeyEvent)
+            and event.key() in STEP_KEYS
+            and event.modifiers() == QtCore.Qt.KeyboardModifier.NoModifier
+            and isinstance(QtWidgets.QApplication.focusWidget(), EDITING_FOCUS)
+        ):
+            # Accepting the override hands the key to the focused widget.
+            event.accept()
+            return True
+        if (
+            watched is self.workspace_controls.save_indicator
+            and event.type() == QtCore.QEvent.Type.MouseButtonRelease
+        ):
+            if self.centralWidget().canvas.dirty:
+                self.save()
+            return True
+        return super().eventFilter(watched, event)
+
+    def save(self) -> None:
+        """Save to the project file, asking for a path the first time."""
+        self.centralWidget().canvas.quick_save()
+
+    def update_enabled(self) -> None:
+        """Disable commands that need an open folder or a loaded photo."""
+        widget: CentralWidget = self.centralWidget()
+        has_project: bool = bool(widget.canvas.directory and widget.canvas.points)
+        has_photo: bool = any(
+            canvas.current_image_name for _pane, canvas in widget.image_panes.values()
+        )
+        self.photo_selection_editor.load_button.setEnabled(has_project)
+        self.views_menu.setEnabled(has_photo)
+        self.views_button.setEnabled(has_photo)
+        for mode, action in self.workspace_controls.actions.items():
+            if mode is not InteractionMode.COUNT:
+                action.setEnabled(has_photo)
+
+    def createPopupMenu(self) -> QtWidgets.QMenu:
+        """Right-click on a toolbar or pane title lists the panes, not toolbars.
+
+        Returns:
+            Menu with the group toggles and each pane.
+        """
+        menu: QtWidgets.QMenu = QtWidgets.QMenu(self)
+        menu.addAction(self.left_panes_action)
+        menu.addAction(self.right_panes_action)
+        menu.addSeparator()
+        for dock in self.panes.docks:
+            menu.addAction(dock.toggleViewAction())
+        return menu
+
+    def show_shortcuts(self) -> None:
+        """Show the non-modal Keyboard and Mouse reference."""
+        if self.shortcuts_window is None:
+            self.shortcuts_window = ShortcutsWindow(self)
+        self.shortcuts_window.show()
+        self.shortcuts_window.raise_()
+        self.shortcuts_window.activateWindow()
 
     def configure_annotation_symbology(self) -> None:
         """Open annotation symbology settings and refresh visible annotations."""
@@ -521,31 +576,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             self.centralWidget().refresh_annotation_styles()
 
-    def start_annotation_selection(self) -> None:
-        """Start native annotation selection/edit mode."""
-        self.centralWidget().workspace_feedback.controls.select_tool(
-            InteractionMode.SELECT
-        )
-
-    def start_landmark_point(self) -> None:
-        """Start native landmark point drawing."""
-        self.centralWidget().workspace_feedback.controls.select_tool(
-            InteractionMode.POINT
-        )
-
-    def start_text_label(self) -> None:
-        """Start text label placement in all image panes."""
-        self.workspace_controls.select_tool(InteractionMode.TEXT_LABEL)
-
     def load_photo_selection(self) -> None:
         """Open a companion selection and apply it to the current project."""
         widget: CentralWidget = self.centralWidget()
         if not widget.canvas.directory or not widget.canvas.points:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("Photo Selection"),
-                self.tr("Open the photo folder or a DDG project first."),
-            )
             return
         selected: PhotoSelection | None = widget.canvas.photo_selection
         initial_folder: str = (
@@ -556,7 +590,7 @@ class MainWindow(QtWidgets.QMainWindow):
         file_name: str
         file_name, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
-            self.tr("Load Photo Selection JSON"),
+            self.tr("Load Image Selection"),
             initial_folder,
             self.tr("JSON files (*.json)"),
         )
@@ -567,7 +601,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except (OSError, ValueError) as error:
             message: QtWidgets.QMessageBox = QtWidgets.QMessageBox(self)
             message.setIcon(QtWidgets.QMessageBox.Icon.Warning)
-            message.setWindowTitle(self.tr("Photo Selection"))
+            message.setWindowTitle(self.tr("Image Selection"))
             lines: list[str] = str(error).splitlines()
             message.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             message.setText("\n".join(lines[:4]))
@@ -576,19 +610,28 @@ class MainWindow(QtWidgets.QMainWindow):
             message.exec()
 
     def update_photo_selection_indicator(self) -> None:
-        """Show how many project photos are in the active filter."""
+        """Show how many project images are selected, with or without a JSON.
+
+        The count stays visible whenever images are loaded, so it is always a
+        click target for the Image Selection pane.
+        """
         canvas: Canvas = self.centralWidget().canvas
         selection: PhotoSelection | None = canvas.photo_selection
         edited: bool = (
             selection is not None and selection.description == EDITED_DESCRIPTION
         )
-        self.show_all_photos_action.setEnabled(selection is not None)
-        self.save_photo_selection_action.setEnabled(edited)
-        self.restore_photo_selection_action.setEnabled(edited)
-        self.photo_selection_label.setVisible(selection is not None)
-        if selection is not None:
+        total: int = len(canvas.points)
+        self.photo_selection_label.setVisible(bool(total))
+        if selection is None:
             self.photo_selection_label.setText(
-                self.tr("Selected photos · {} of {}").format(
+                self.tr("{} of {} images selected").format(total, total)
+            )
+            self.photo_selection_label.setToolTip(
+                self.tr("All images · click to open Image Selection")
+            )
+        else:
+            self.photo_selection_label.setText(
+                self.tr("{} of {} images selected").format(
                     len(selection.names), len(canvas.points)
                 )
             )
@@ -603,29 +646,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.photo_selection_label.setToolTip("\n".join(lines))
 
     def edit_photo_selection(self) -> None:
-        """Show the photo selection editor for the open project."""
-        if not self.centralWidget().canvas.points:
-            QtWidgets.QMessageBox.information(
-                self,
-                self.tr("Photo Selection"),
-                self.tr("Open the photo folder or a DDG project first."),
-            )
-            return
-        self.photo_selection_editor.show()
-        self.photo_selection_editor.raise_()
-        self.photo_selection_editor.refresh()
-
-    def start_cutline(self) -> None:
-        """Start native cutline drawing."""
-        self.centralWidget().workspace_feedback.controls.select_tool(
-            InteractionMode.LINE
-        )
-
-    def start_count_region_polygon(self) -> None:
-        """Start native count-region polygon drawing."""
-        self.centralWidget().workspace_feedback.controls.select_tool(
-            InteractionMode.POLYGON
-        )
+        """Show the Image Selection pane."""
+        self.panes.show_pane(self.photo_selection_editor)
 
     def closeEvent(self, event):
         widget: CentralWidget = self.centralWidget()
@@ -633,6 +655,8 @@ class MainWindow(QtWidgets.QMainWindow):
             event.ignore()
             return
         if widget.canvas.dirty_data_check():
+            self.panes.save()
+            QtWidgets.QApplication.instance().removeEventFilter(self)
             if widget.image_workspace is not None:
                 widget.image_workspace.shutdown()
             event.accept()

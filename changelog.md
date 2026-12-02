@@ -3,6 +3,79 @@
 This changelog describes changes in this fork relative to upstream DotDotGoose
 1.7.1.
 
+## 1.9.5
+
+Controls and workspace update. Image displays are now **views** (View 1–4) and
+every other area is a dockable **pane**.
+
+- Classes, Summary, Project, Fields, and Image Selection are dockable panes.
+  Drag a pane's title bar to dock it on either side, tab it, or float it, and
+  double-click the title bar to float or dock it in place. Panes and views have
+  no Float or Dock buttons. **Left Panes** and **Right Panes** hide and show
+  whatever is docked on that side, remember what they hid, and leave floating
+  panes alone. The layout is saved for the app, and **View > Panes > Reset
+  Layout** restores the default.
+- Image Selection is open by default below Fields in the right column. The
+  Project pane keeps its buttons' height, so Reset and Export line up with the Working
+  Directory row, as do Image Selection's buttons.
+- A **Views** menu (toolbar and View menu) sets 1–4 views, arranges them as a
+  Row, Column, or Grid, and reopens closed views. It replaces the Panes button.
+- Views keep their 1.9.4 controls: a draggable title bar with the view's name
+  and Close; an image picker with Prev and Next; and Fit, 1:1, rotation, and
+  Enhance for that view, moving into ⋯ when the view is narrow.
+- The toolbar reads Layout | Display | Annotate | Edit | Count, keeping the
+  1.9.4 tool order. As the window narrows, groups collapse one at a time
+  (Display, Layout, Edit, Annotate); a collapsed Annotate or Edit button repeats
+  its active or last-used tool, and Count Points with its class list never
+  collapses. Grid's arrow holds grid size and color. Tooltips give each
+  control's name and shortcut.
+- Each view's **Enhance** is a live slider popup with Show Original and Reset.
+- Menus are reorganized and grouped with dividers. File mirrors the Project
+  pane (open and load | save | import and export | recover and reset | quit);
+  Edit holds Undo, Redo, and the selection commands; View holds Views, Panes,
+  the Points, Grid, Navigator, and Annotations toggles, Grid Settings…,
+  Annotation Types ▸, Count Region ▸, and Symbology; Tools mirrors the
+  toolbar (Annotate | Edit | Count) and adds Count Region ▸; Help adds a **Keyboard and
+  Mouse** reference. Menus read File, Edit, View, Tools, Help. The Annotations
+  menu is retired.
+- Save, Save As, Undo, Redo, Quit, and Up/W and Down/S work from any DDG window,
+  including floating views and the Image Selection pane. The step keys stay
+  with lists and text fields. **Ctrl+Shift+C** selects Count Points and
+  **Ctrl+Shift+T** selects Text Label.
+- The mouse wheel zooms toward the cursor, and a middle-button drag pans in
+  every tool.
+- One right-click menu in every tool: Change to Active Class (R), Change Class ▸,
+  Move by Offset… (one X/Y dialog), Delete, Clear Selection, Properties…, Lock,
+  and Unlock. Unavailable commands are grayed.
+- Pop-up messages become status notices; deleting an annotation needs no
+  confirmation (use Undo). Adding a point outside the count region shows a
+  notice instead of asking first. **Add** in Classes edits a new class in
+  place, and deleting a class states its point count.
+- The status bar shows state only. “N of M images selected” is always shown;
+  click it to open Image Selection, or click the save indicator to save.
+- The window title names the project file, for example “survey.pnt —
+  DotDotGoose 1.9.5”, with * while changes are unsaved.
+- Image Selection (formerly Photo Selection) holds **Load…**, **Save As…**,
+  **Restore Imported**, **Select All**, and **Invert**, with “N of M selected ·
+  +a −r from imported”. File no longer has a Photo Selection submenu. Highlight
+  several rows with Ctrl+click, Shift+click, or Ctrl+A, then press Space, click
+  one highlighted checkbox, or right-click to select or deselect them all. The
+  filename filter is removed, and the Dots column is now **Count**.
+- Consistent wording: count marks are **points** (Count Points, Points (D),
+  Point Radius), photos are **images**, folders are **directories** (Open
+  Directory…), and exports of a selection read “(selected images)”. Project
+  dialogs read Save Project and Load Project, Fields uses Add Field and Delete
+  Field, and Symbology lists Landmarks, Lines, and Polygons. Messages read in
+  plain sentence case.
+- Fields are headed with the view and image, for example “View 2 ·
+  IMG_0402.JPG”.
+- The Summary pane's Image and Count columns resize by dragging.
+- Removed Reset View and the legacy Current/Reference controls.
+- Fix Open Directory for directories whose names contain `#` or `%`.
+- Fix the grid extending past the image when a label or point sits near its
+  edge, and fit views to the image itself.
+- Fix enhancement values being forgotten after a redraw on Windows.
+
 ## 1.9.4
 
 - Edit the photo selection in DotDotGoose after loading Auto-DDG Cutline's

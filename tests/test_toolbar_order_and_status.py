@@ -1,9 +1,8 @@
-"""Toolbar grouping, path visibility, legacy sidebar allocation, and quiet status."""
+"""Toolbar grouping, path visibility, default pane layout, and quiet status."""
 
 from pathlib import Path
 from typing import Any, cast
 
-import pytest
 from PyQt6 import QtCore, QtGui, QtWidgets
 from pytestqt.qtbot import QtBot
 
@@ -16,7 +15,7 @@ from test_workspace_controls import window  # noqa: F401
 def test_toolbar_order_pipes_and_one_active_tool(
     window: MainWindow, qtbot: Any
 ) -> None:
-    """Panels/Display/Tools use two pipes and one exclusive interaction group.
+    """Layout, Display, and Tools read left to right with one tool on.
 
     Args:
         window: Initialized application window.
@@ -28,9 +27,21 @@ def test_toolbar_order_pipes_and_one_active_tool(
     controls: Any = window.workspace_controls
     panels: QtWidgets.QToolBar = window.findChild(QtWidgets.QToolBar, "sidebarToolbar")
     assert panels.x() < controls.display_toolbar.x() < controls.tools_toolbar.x()
-    assert len(layout.toolbar_pipes) == 2
+    assert not hasattr(controls, "navigate_toolbar")
+    assert len(layout.toolbar_pipes) == 4
     assert all(pipe.text() == "|" and pipe.isVisible() for pipe in layout.toolbar_pipes)
-    tools: Any = layout.groups[1]
+    assert [action.text() for action in controls.display_actions.values()] == [
+        "Points",
+        "Grid",
+        "Navigator",
+        "Annotations",
+    ]
+    # The 1.9.4 order: Annotate | Edit | Count.
+    annotate: Any = layout.annotate_group
+    edit: Any = layout.edit_group
+    count: Any = layout.count_group
+    assert layout.groups[2:] == [annotate, edit, count]
+    assert annotate.x() < edit.x() < count.x()
     order: list[InteractionMode] = [
         InteractionMode.POINT,
         InteractionMode.TEXT_LABEL,
@@ -40,22 +51,31 @@ def test_toolbar_order_pipes_and_one_active_tool(
         InteractionMode.COUNT,
     ]
     tool_actions: list[QtGui.QAction] = [controls.actions[mode] for mode in order]
-    assert [button.defaultAction() for button in tools.buttons] == [
-        *tool_actions[:-1],
+    assert [action.text() for action in tool_actions] == [
+        "Landmark",
+        "Text Label",
+        "Line",
+        "Polygon",
+        "Select",
+        "Count Points",
+    ]
+    assert [button.defaultAction() for button in annotate.buttons] == tool_actions[:4]
+    assert [button.defaultAction() for button in edit.buttons] == [
+        tool_actions[4],
         controls.shape_default,
-        tool_actions[-1],
     ]
-    assert tools.selector.menu().actions() == [
-        *tool_actions[:-1],
+    assert [button.defaultAction() for button in count.buttons] == tool_actions[5:]
+    assert annotate.selector.menu().actions() == tool_actions[:4]
+    assert edit.selector.menu().actions() == [
+        tool_actions[4],
         controls.shape_menu.menuAction(),
-        tool_actions[-1],
     ]
-    snap, trace = tools.option_buttons
+    assert count.buttons[0].x() < controls.class_combo.x()
+    snap, trace = edit.option_buttons
     assert snap.isVisible() and trace.isVisible()
-    assert controls.shape_button.x() < snap.x() < trace.x() < tools.buttons[-1].x()
-    assert len(tools.inline_pipes) == 2
-    assert len(tools.gaps) == 2
-    for mode in order:
+    assert controls.shape_button.x() < snap.x() < trace.x()
+    assert not edit.inline_pipes
+    for mode in order[1:] + order[:1]:
         controls.actions[mode].trigger()
         assert [action.isChecked() for action in controls.actions.values()].count(
             True
@@ -65,58 +85,70 @@ def test_toolbar_order_pipes_and_one_active_tool(
             pane.graphics_view.interaction_mode is mode
             for pane, _canvas in layout.widget.workspace_feedback.panes
         )
+    font: QtGui.QFont = QtGui.QFont(window.font())
+    font.setPointSize(16)
+    window.setFont(font)
     window.resize(900, 850)
-    qtbot.wait(30)
-    assert tools.compact
-    assert all(not action.text() == "|" for action in tools.selector.menu().actions())
-    assert tools.selector.text() == "Count dots"
-    assert layout.class_indicator.isVisible()
+    qtbot.wait(50)
+    # Annotate and Edit collapse to split buttons; Count never collapses.
+    assert annotate.compact and edit.compact and not count.compact
+    assert controls.mode is InteractionMode.POINT
+    assert annotate.selector.text() == "Landmark"
+    assert annotate.selector.isChecked()
+    assert edit.selector.text() == "Select"
+    assert not edit.selector.isChecked()
+    assert (
+        annotate.selector.popupMode()
+        == QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup
+    )
+    controls.actions[InteractionMode.LINE].trigger()
+    qtbot.wait(10)
+    assert annotate.selector.text() == "Line"
+    controls.actions[InteractionMode.COUNT].trigger()
+    qtbot.wait(10)
+    # The collapsed button keeps the last-used tool; one click reuses it.
+    assert annotate.selector.text() == "Line"
+    assert not annotate.selector.isChecked()
+    annotate.selector.click()
+    assert controls.mode is InteractionMode.LINE
+    assert count.buttons[0].isVisible()
+    assert controls.class_combo.isVisible()
 
 
 def test_panel_buttons_keep_their_geometry(window: MainWindow, qtbot: QtBot) -> None:
-    """Toggling a panel keeps the toolbar steady and leaves room for Panes.
+    """Toggling a pane group keeps the toolbar steady beside the Views menu.
 
     Args:
         window: Initialized application window.
         qtbot: Qt interaction fixture.
     """
     widget: CentralWidget = cast(CentralWidget, window.centralWidget())
-    buttons: list[QtWidgets.QToolButton] = widget.workspace_layout.groups[0].buttons
-    panes: QtWidgets.QToolButton = window.workspace_controls.compare_button
-    text_width: int = panes.fontMetrics().horizontalAdvance(panes.text())
+    group: Any = widget.workspace_layout.groups[0]
+    buttons: list[QtWidgets.QToolButton] = group.buttons[:2]
+    assert [button.defaultAction() for button in buttons] == [
+        window.left_panes_action,
+        window.right_panes_action,
+    ]
+    views: QtWidgets.QToolButton = window.views_button
+    assert group.buttons[2] is views
+    assert views.menu() is window.views_menu
+    assert views.popupMode() == QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup
     before: list[QtCore.QRect] = [
         QtCore.QRect(button.mapTo(window, QtCore.QPoint()), button.size())
-        for button in buttons
+        for button in group.buttons
     ]
     size_hints: list[QtCore.QSize] = [button.sizeHint() for button in buttons]
     for button in buttons:
         assert button.isVisible() and button.isChecked()
         for checked in (False, True):
-            # Click the action side even when the button also opens a menu.
-            qtbot.mouseClick(
-                button,
-                QtCore.Qt.MouseButton.LeftButton,
-                pos=QtCore.QPoint(button.width() // 3, button.height() // 2),
-            )
+            qtbot.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
             assert button.isChecked() == checked
             assert [item.sizeHint() for item in buttons] == size_hints
             qtbot.wait(30)
             assert [
                 QtCore.QRect(item.mapTo(window, QtCore.QPoint()), item.size())
-                for item in buttons
+                for item in group.buttons
             ] == before
-            option: QtWidgets.QStyleOptionToolButton = (
-                QtWidgets.QStyleOptionToolButton()
-            )
-            panes.initStyleOption(option)
-            arrow: QtCore.QRect = panes.style().subControlRect(
-                QtWidgets.QStyle.ComplexControl.CC_ToolButton,
-                option,
-                QtWidgets.QStyle.SubControl.SC_ToolButtonMenu,
-                panes,
-            )
-            assert arrow.isValid()
-            assert panes.width() - arrow.width() > text_width
 
 
 def test_working_directory_has_visible_space(window: MainWindow, qtbot: Any) -> None:
@@ -128,6 +160,7 @@ def test_working_directory_has_visible_space(window: MainWindow, qtbot: Any) -> 
     """
     widget: Any = window.centralWidget()
     label: Any = widget.labelWorkingDirectory
+    assert widget.frameCenter.isAncestorOf(label)
     assert label.width() > 50
     assert label.text()
     assert label.full_path == widget.canvas.directory
@@ -156,53 +189,43 @@ def test_working_directory_has_visible_space(window: MainWindow, qtbot: Any) -> 
     assert label.text()
 
 
-@pytest.mark.parametrize("right_minimum", [None, 336])
-def test_legacy_right_proportion_and_manual_sizes(
-    window: MainWindow,
-    qtbot: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    right_minimum: int | None,
-) -> None:
-    """Check default and manual splitter sizes within the widget minimums.
+def test_default_pane_layout_and_manual_sizes(window: MainWindow, qtbot: Any) -> None:
+    """Panes start in the default places and keep a width the user chose.
 
     Args:
         window: Initialized application window.
         qtbot: Qt interaction fixture.
-        monkeypatch: Fixture for the sidebar minimum size.
-        right_minimum: Optional larger minimum for the right sidebar.
     """
-    widget: Any = window.centralWidget()
-    layout: Any = widget.workspace_layout
-    if right_minimum is not None:
-        # Reproduce a wider sidebar minimum even on a host with smaller fonts.
-        monkeypatch.setattr(
-            widget.frameCustomField,
-            "minimumSizeHint",
-            lambda: QtCore.QSize(right_minimum, 0),
-        )
-        window.setMaximumWidth(1539)
+    panes: Any = window.panes
+    left: QtCore.Qt.DockWidgetArea = QtCore.Qt.DockWidgetArea.LeftDockWidgetArea
+    right: QtCore.Qt.DockWidgetArea = QtCore.Qt.DockWidgetArea.RightDockWidgetArea
+    assert panes.group(left) == [panes.classes, panes.summary, panes.project]
+    assert panes.group(right) == [panes.fields, panes.photo_selection]
+    # Image Selection is open by default below Fields in the right column,
+    # not as a tab, and takes most of that column's height.
+    window.resize(1600, 950)
+    qtbot.wait(30)
+    assert window.tabifiedDockWidgets(panes.fields) == []
+    assert panes.photo_selection.isVisible()
+    assert panes.photo_selection.x() == panes.fields.x()
+    assert panes.photo_selection.y() > panes.fields.y()
+    assert panes.photo_selection.height() > panes.fields.height()
+    assert panes.fields.width() >= 290
+    assert [dock.windowTitle() for dock in panes.docks] == [
+        "Classes",
+        "Summary",
+        "Project",
+        "Fields",
+        "Image Selection",
+    ]
     window.resize(1800, 950)
-    qtbot.waitUntil(lambda: not layout.queued)
-    sizes: list[int] = layout.splitter.sizes()
-    assert abs(sizes[0] - 425) <= 2
-    available: int = sizes[1] + sizes[2]
-    expected_right: int = min(
-        max(round(available / 4), widget.frameCustomField.minimumWidth()),
-        available - widget.frameCenter.minimumWidth(),
-    )
-    assert abs(sizes[2] - expected_right) <= 2
-
-    layout.splitter.setSizes([350, sizes[1] + 75, sizes[2]])
-    layout.splitter.splitterMoved.emit(350, 1)
-    chosen: list[int] = layout.splitter.sizes()
-    # Shrink from the actual size because Windows may cap a growth request.
-    previous_width: int = layout.splitter.width()
+    qtbot.wait(30)
+    window.resizeDocks([panes.classes], [350], QtCore.Qt.Orientation.Horizontal)
+    qtbot.wait(30)
+    chosen: int = panes.classes.width()
     window.resize(window.width() - 60, window.height())
-    qtbot.waitUntil(
-        lambda: layout.splitter.width() < previous_width and not layout.queued
-    )
-    assert abs(layout.splitter.sizes()[0] - chosen[0]) <= 2
-    assert abs(layout.splitter.sizes()[2] - chosen[2]) <= 2
+    qtbot.wait(30)
+    assert abs(panes.classes.width() - chosen) <= 2
 
 
 def test_save_status_blank_confirmation_and_failures(

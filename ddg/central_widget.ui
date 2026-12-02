@@ -106,7 +106,7 @@
         <item>
          <widget class="QPushButton" name="pushButtonFolder">
           <property name="toolTip">
-           <string>Load folder of images.</string>
+           <string>Open a directory of images.</string>
           </property>
           <property name="text">
            <string/>
@@ -246,7 +246,7 @@
             </sizepolicy>
            </property>
            <property name="title">
-            <string>Custom Fields</string>
+            <string>Fields</string>
            </property>
            <layout class="QVBoxLayout" name="verticalLayout_3">
             <property name="leftMargin">
@@ -260,7 +260,7 @@
               <item>
                <widget class="QPushButton" name="pushButtonDeleteField">
                 <property name="toolTip">
-                 <string>Delete custom field.</string>
+                 <string>Delete field.</string>
                 </property>
                 <property name="text">
                  <string/>
@@ -293,7 +293,7 @@
               <item>
                <widget class="QPushButton" name="pushButtonAddField">
                 <property name="toolTip">
-                 <string>Add custom field.</string>
+                 <string>Add field.</string>
                 </property>
                 <property name="text">
                  <string/>
